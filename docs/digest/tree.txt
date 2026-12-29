@@ -1,5 +1,5 @@
 Directory structure:
-└── gliomabench/
+└── srirammanda-gliomabench/
     ├── README.md
     ├── Dockerfile
     ├── LICENSE
@@ -11,7 +11,7 @@ Directory structure:
     │   ├── default.yaml
     │   └── real_tcga.yaml
     ├── data/
-    │   └── raw/
+    │   └── processed/
     │       └── .gitkeep
     ├── docs/
     │   └── architecture.md
