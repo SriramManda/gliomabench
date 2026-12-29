@@ -145,7 +145,19 @@ _Descriptive rank aggregation across multi-omic CV models; univariate FDR screen
 - `figures/consensus_biomarkers_batch.png`
 - `figures/survival_forest_km.png`
 
-## 5. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist
+## 5. Regulatory Diagnostics (PH Assumption & Subgroup Fairness)
+
+- **Schoenfeld PH test (`combined_cox`):** OOF p=0.3183 (supported=True), External p=0.1590 (supported=True)
+
+| subgroup | n_patients | idh_roc_auc | os_c_index |
+| --- | --- | --- | --- |
+| sex_female | 123 | 0.9904 | 0.7133 |
+| sex_male | 157 | 0.9946 | 0.7200 |
+| age_lt_48 | 140 | 0.9959 | 0.7296 |
+| age_ge_48 | 140 | 0.9906 | 0.6776 |
+
+
+## 6. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist
 
 | Domain | Requirement | Status | Evidence in `gliomabench` |
 | --- | --- | --- | --- |

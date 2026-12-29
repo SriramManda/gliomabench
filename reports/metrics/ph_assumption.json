@@ -1,0 +1,13 @@
+{
+  "model": "combined_cox",
+  "oof": {
+    "test_statistic": 0.9957199839988092,
+    "p_value": 0.31834836746522566,
+    "ph_supported": true
+  },
+  "external": {
+    "test_statistic": 1.9832562795394313,
+    "p_value": 0.1590477844033732,
+    "ph_supported": true
+  }
+}

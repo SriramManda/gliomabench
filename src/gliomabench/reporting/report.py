@@ -33,6 +33,8 @@ def write_benchmark_report(
     cls_res: dict[str, Any] | None,
     surv_res: dict[str, Any] | None,
     figures: list[str],
+    ph_result: dict[str, Any] | None = None,
+    fairness_df: pd.DataFrame | None = None,
 ) -> Path:
     """Write a complete Markdown benchmark report including TRIPOD+AI checklist."""
     disc = qc["discovery"]
@@ -143,10 +145,25 @@ def write_benchmark_report(
         for fig in figures:
             lines.append(f"- `figures/{fig}`")
 
+    if ph_result or (fairness_df is not None and not fairness_df.empty):
+        lines.extend(["", "## 5. Regulatory Diagnostics (PH Assumption & Subgroup Fairness)", ""])
+        if ph_result:
+            oof_ph = ph_result.get("oof", {})
+            ext_ph = ph_result.get("external", {})
+            lines.append(
+                f"- **Schoenfeld PH test (`{ph_result.get('model')}`):** "
+                f"OOF p={oof_ph.get('p_value', float('nan')):.4f} (supported={oof_ph.get('ph_supported')}), "
+                f"External p={ext_ph.get('p_value', float('nan')):.4f} (supported={ext_ph.get('ph_supported')})"
+            )
+            lines.append("")
+        if fairness_df is not None and not fairness_df.empty:
+            lines.append(_df_to_md(fairness_df))
+            lines.append("")
+
     lines.extend(
         [
             "",
-            "## 5. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist",
+            "## 6. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist",
             "",
             "| Domain | Requirement | Status | Evidence in `gliomabench` |",
             "| --- | --- | --- | --- |",

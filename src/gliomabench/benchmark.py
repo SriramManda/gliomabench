@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import lifelines
 import numpy as np
 import pandas as pd
+import scipy
+import sklearn
+import statsmodels
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedShuffleSplit
 
@@ -19,8 +25,10 @@ from gliomabench.data.fetch import fetch_cbioportal_glioma
 from gliomabench.data.synthetic import make_synthetic_pair
 from gliomabench.evaluation.biology import pathway_enrichment
 from gliomabench.evaluation.metrics import (
+    check_proportional_hazards,
     classification_metrics,
     harrell_c_index,
+    subgroup_performance_audit,
     survival_metrics,
 )
 from gliomabench.evaluation.stability import (
@@ -247,6 +255,7 @@ def _run_classification_task(
                 "oof_macro_f1": m_oof["macro_f1"],
                 "oof_balanced_acc": m_oof["balanced_acc"],
                 "oof_brier": m_oof["brier_score"],
+                "oof_ece": m_oof["ece"],
                 "oof_cal_slope": m_oof["cal_slope"],
                 "ext_roc_auc": m_ext["roc_auc"],
                 "ext_pr_auc": m_ext["pr_auc"],
@@ -548,6 +557,16 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
     qc = {
         "mode": cfg.mode,
         "seed": cfg.seed,
+        "provenance": {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "scipy": scipy.__version__,
+            "scikit_learn": sklearn.__version__,
+            "lifelines": lifelines.__version__,
+            "statsmodels": statsmodels.__version__,
+        },
         "discovery": discovery.qc_summary(),
         "external": external.qc_summary(),
         "batch_effect_r2": _measure_batch_effect(discovery, cfg),
@@ -586,6 +605,33 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
         surv_res["enrichment"].to_csv(bio_dir / "survival_pathway_enrichment.csv", index=False)
         surv_res["univariate_screen"].to_csv(bio_dir / "survival_univariate_fdr.csv", index=False)
 
+    # Regulatory diagnostics: Cox PH Schoenfeld test & Age/Sex subgroup fairness audit.
+    ph_result: dict[str, Any] = {}
+    fairness_df = pd.DataFrame()
+    if surv_res is not None:
+        best_surv = surv_res["best_model"]
+        ph_result = {
+            "model": best_surv,
+            "oof": check_proportional_hazards(surv_res["t_oof"], surv_res["e_oof"], surv_res["oof_risks"][best_surv]),
+            "external": check_proportional_hazards(external.time, external.event, surv_res["ext_risks"][best_surv]),
+        }
+        with (metrics_dir / "ph_assumption.json").open("w", encoding="utf-8") as fh:
+            json.dump(ph_result, fh, indent=2)
+
+    if cls_res is not None:
+        best_cls = str(cls_res["leaderboard"].iloc[0]["model"])
+        best_surv_ext = surv_res["ext_risks"][surv_res["best_model"]] if surv_res is not None else None
+        fairness_df = subgroup_performance_audit(
+            external.clinical,
+            external.y,
+            cls_res["ext_preds"][best_cls],
+            time=external.time if best_surv_ext is not None else None,
+            event=external.event if best_surv_ext is not None else None,
+            risk=best_surv_ext,
+        )
+        if not fairness_df.empty:
+            fairness_df.to_csv(metrics_dir / "subgroup_fairness.csv", index=False)
+
     figures = generate_all_figures(
         fig_dir=fig_dir,
         cls_res=cls_res,
@@ -600,12 +646,16 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
         cls_res=cls_res,
         surv_res=surv_res,
         figures=figures,
+        ph_result=ph_result,
+        fairness_df=fairness_df,
     )
 
     return {
         "qc": qc,
         "classification": cls_res,
         "survival": surv_res,
+        "ph_assumption": ph_result,
+        "subgroup_fairness": fairness_df,
         "figures": figures,
         "report_path": str(report_path),
     }

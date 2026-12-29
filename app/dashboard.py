@@ -51,7 +51,7 @@ tab_cls, tab_surv, tab_bio, tab_stress, tab_arch = st.tabs(
 
 with tab_cls:
     st.subheader("IDH Mutation Status Leaderboard")
-    st.dataframe(cls_lb, use_container_width=True)
+    st.dataframe(cls_lb, width="stretch")
     cls_plot = cls_lb.copy()
     cls_plot["bubble_size"] = cls_plot["driver_recall"].fillna(0.05).clip(lower=0.05)
     fig = px.scatter(
@@ -63,28 +63,28 @@ with tab_cls:
         size="bubble_size",
         title="OOF vs External Validation ROC-AUC (Bubble size = WHO Driver Recall)",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     delong_path = METRICS / "classification_delong.csv"
     if delong_path.exists():
         st.subheader("Paired DeLong Tests (BH-FDR Adjusted)")
-        st.dataframe(pd.read_csv(delong_path), use_container_width=True)
+        st.dataframe(pd.read_csv(delong_path), width="stretch")
 
     for fname in ("idh_forest.png", "idh_roc_calibration.png", "idh_dca.png"):
         p = FIGURES / fname
         if p.exists():
-            st.image(str(p), caption=fname, use_container_width=True)
+            st.image(str(p), caption=fname, width="stretch")
 
 with tab_surv:
     st.subheader("Overall Survival Leaderboard (Right-Censored OS)")
-    st.dataframe(surv_lb, use_container_width=True)
+    st.dataframe(surv_lb, width="stretch")
     vs_path = METRICS / "survival_vs_clinical.csv"
     if vs_path.exists():
         st.subheader("Paired Bootstrap ΔC-index vs Clinical Baseline")
-        st.dataframe(pd.read_csv(vs_path), use_container_width=True)
+        st.dataframe(pd.read_csv(vs_path), width="stretch")
     km_path = FIGURES / "survival_forest_km.png"
     if km_path.exists():
-        st.image(str(km_path), caption="Survival Benchmark & External KM Stratification", use_container_width=True)
+        st.image(str(km_path), caption="Survival Benchmark & External KM Stratification", width="stretch")
 
 with tab_bio:
     col1, col2 = st.columns(2)
@@ -96,30 +96,30 @@ with tab_bio:
             only_drv = st.checkbox("Filter WHO 2021 drivers only", value=False)
             if only_drv:
                 df = df[df["is_known_driver"]]
-            st.dataframe(df.head(30), use_container_width=True)
+            st.dataframe(df.head(30), width="stretch")
     with col2:
         st.subheader("Pathway Enrichment (Hypergeometric + FDR)")
         p = BIOMARKERS / "idh_pathway_enrichment.csv"
         if p.exists():
-            st.dataframe(pd.read_csv(p), use_container_width=True)
+            st.dataframe(pd.read_csv(p), width="stretch")
     bp = FIGURES / "consensus_biomarkers_batch.png"
     if bp.exists():
-        st.image(str(bp), caption="Top Consensus Biomarkers & Batch Reduction", use_container_width=True)
+        st.image(str(bp), caption="Top Consensus Biomarkers & Batch Reduction", width="stretch")
 
 with tab_stress:
     ab_path = METRICS / "missing_modality_ablation.csv"
     if ab_path.exists():
         ab = pd.read_csv(ab_path)
         st.subheader("Missing-Modality Ablation (External Cohort)")
-        st.dataframe(ab, use_container_width=True)
+        st.dataframe(ab, width="stretch")
         fig = px.bar(
             ab, x="dropped_modality", y="ext_roc_auc", color="model", barmode="group",
             title="External ROC-AUC When Dropping Each Modality at Inference Time",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     sp = FIGURES / "stability_and_ablation.png"
     if sp.exists():
-        st.image(str(sp), caption="Stability, Driver Recall & Ablation", use_container_width=True)
+        st.image(str(sp), caption="Stability, Driver Recall & Ablation", width="stretch")
 
 with tab_arch:
     arch_path = ROOT / "docs" / "architecture.md"

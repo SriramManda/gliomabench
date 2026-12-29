@@ -10,9 +10,6 @@ Directory structure:
     ├── configs/
     │   ├── default.yaml
     │   └── real_tcga.yaml
-    ├── data/
-    │   └── processed/
-    │       └── .gitkeep
     ├── docs/
     │   └── architecture.md
     ├── reports/
@@ -27,7 +24,9 @@ Directory structure:
     │       ├── classification_delong.csv
     │       ├── classification_leaderboard.csv
     │       ├── missing_modality_ablation.csv
+    │       ├── ph_assumption.json
     │       ├── qc_summary.json
+    │       ├── subgroup_fairness.csv
     │       ├── survival_leaderboard.csv
     │       └── survival_vs_clinical.csv
     ├── scripts/

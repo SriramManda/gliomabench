@@ -1,7 +1,7 @@
 Directory: Users/sriram/.gemini/antigravity/scratch/gliomabench
 Files analyzed: 35
 
-Estimated tokens: 48.5k
+Estimated tokens: 51.0k
 
 Directory structure:
 └── gliomabench/
@@ -270,12 +270,18 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import lifelines
 import numpy as np
 import pandas as pd
+import scipy
+import sklearn
+import statsmodels
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedShuffleSplit
 
@@ -285,8 +291,10 @@ from gliomabench.data.fetch import fetch_cbioportal_glioma
 from gliomabench.data.synthetic import make_synthetic_pair
 from gliomabench.evaluation.biology import pathway_enrichment
 from gliomabench.evaluation.metrics import (
+    check_proportional_hazards,
     classification_metrics,
     harrell_c_index,
+    subgroup_performance_audit,
     survival_metrics,
 )
 from gliomabench.evaluation.stability import (
@@ -513,6 +521,7 @@ def _run_classification_task(
                 "oof_macro_f1": m_oof["macro_f1"],
                 "oof_balanced_acc": m_oof["balanced_acc"],
                 "oof_brier": m_oof["brier_score"],
+                "oof_ece": m_oof["ece"],
                 "oof_cal_slope": m_oof["cal_slope"],
                 "ext_roc_auc": m_ext["roc_auc"],
                 "ext_pr_auc": m_ext["pr_auc"],
@@ -814,6 +823,16 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
     qc = {
         "mode": cfg.mode,
         "seed": cfg.seed,
+        "provenance": {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "scipy": scipy.__version__,
+            "scikit_learn": sklearn.__version__,
+            "lifelines": lifelines.__version__,
+            "statsmodels": statsmodels.__version__,
+        },
         "discovery": discovery.qc_summary(),
         "external": external.qc_summary(),
         "batch_effect_r2": _measure_batch_effect(discovery, cfg),
@@ -852,6 +871,33 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
         surv_res["enrichment"].to_csv(bio_dir / "survival_pathway_enrichment.csv", index=False)
         surv_res["univariate_screen"].to_csv(bio_dir / "survival_univariate_fdr.csv", index=False)
 
+    # Regulatory diagnostics: Cox PH Schoenfeld test & Age/Sex subgroup fairness audit.
+    ph_result: dict[str, Any] = {}
+    fairness_df = pd.DataFrame()
+    if surv_res is not None:
+        best_surv = surv_res["best_model"]
+        ph_result = {
+            "model": best_surv,
+            "oof": check_proportional_hazards(surv_res["t_oof"], surv_res["e_oof"], surv_res["oof_risks"][best_surv]),
+            "external": check_proportional_hazards(external.time, external.event, surv_res["ext_risks"][best_surv]),
+        }
+        with (metrics_dir / "ph_assumption.json").open("w", encoding="utf-8") as fh:
+            json.dump(ph_result, fh, indent=2)
+
+    if cls_res is not None:
+        best_cls = str(cls_res["leaderboard"].iloc[0]["model"])
+        best_surv_ext = surv_res["ext_risks"][surv_res["best_model"]] if surv_res is not None else None
+        fairness_df = subgroup_performance_audit(
+            external.clinical,
+            external.y,
+            cls_res["ext_preds"][best_cls],
+            time=external.time if best_surv_ext is not None else None,
+            event=external.event if best_surv_ext is not None else None,
+            risk=best_surv_ext,
+        )
+        if not fairness_df.empty:
+            fairness_df.to_csv(metrics_dir / "subgroup_fairness.csv", index=False)
+
     figures = generate_all_figures(
         fig_dir=fig_dir,
         cls_res=cls_res,
@@ -866,12 +912,16 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
         cls_res=cls_res,
         surv_res=surv_res,
         figures=figures,
+        ph_result=ph_result,
+        fairness_df=fairness_df,
     )
 
     return {
         "qc": qc,
         "classification": cls_res,
         "survival": surv_res,
+        "ph_assumption": ph_result,
+        "subgroup_fairness": fairness_df,
         "figures": figures,
         "report_path": str(report_path),
     }
@@ -1675,11 +1725,14 @@ def fetch_cbioportal_glioma(
         raise ValueError(f"Could not determine IDH status for study '{study_id}'.")
 
     clin["subtype"] = np.where(clin["idh_status"] == 1, "IDH_mut", "IDH_wt")
-    clin["batch"] = (
-        clinical_raw["TSS_CODE"].fillna("TCGA")
-        if "TSS_CODE" in clinical_raw.columns
-        else pd.Series("TCGA", index=clin.index)
-    )
+    if "TSS_CODE" in clinical_raw.columns:
+        clin["batch"] = clinical_raw["TSS_CODE"].fillna("TCGA")
+    else:
+        # Derive real hospital Tissue Source Site (TSS) code from TCGA-XX-YYYY barcode.
+        clin["batch"] = [
+            str(pid).split("-")[1] if str(pid).startswith("TCGA-") and len(str(pid).split("-")) >= 3 else "TCGA"
+            for pid in clin.index
+        ]
 
     if exclude_patient_ids:
         clin = clin[~clin.index.isin(exclude_patient_ids)]
@@ -2105,7 +2158,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from lifelines import KaplanMeierFitter
+import pandas as pd
+from lifelines import CoxPHFitter, KaplanMeierFitter
 from lifelines.statistics import logrank_test
 from lifelines.utils import concordance_index
 from sklearn.linear_model import LogisticRegression
@@ -2131,6 +2185,22 @@ def calibration_slope_intercept(y_true: np.ndarray, y_prob: np.ndarray) -> tuple
     return float(lr.coef_[0, 0]), float(lr.intercept_[0])
 
 
+def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Compute binned Expected Calibration Error (ECE; lower is better calibrated)."""
+    y = np.asarray(y_true, dtype=float)
+    p = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(y)
+    if n == 0:
+        return 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        mask = (p >= lo) & (p < hi if hi < 1.0 else p <= hi)
+        if np.any(mask):
+            ece += (float(np.sum(mask)) / n) * abs(float(np.mean(y[mask]) - np.mean(p[mask])))
+    return float(ece)
+
+
 def classification_metrics(
     y_true: np.ndarray,
     y_prob: np.ndarray,
@@ -2148,6 +2218,7 @@ def classification_metrics(
         "balanced_acc": float(balanced_accuracy_score(y, pred)),
         "brier_score": float(brier_score_loss(y, p)),
         "log_loss": float(log_loss(y, p)),
+        "ece": expected_calibration_error(y, p),
         "cal_slope": slope,
         "cal_intercept": intercept,
     }
@@ -2328,6 +2399,68 @@ def survival_metrics(
             time, event, risk, float(h), ref_time=ref_time, ref_event=ref_event
         )
     return out
+
+
+def check_proportional_hazards(
+    time: np.ndarray,
+    event: np.ndarray,
+    risk: np.ndarray,
+) -> dict[str, float | bool]:
+    """Run Schoenfeld-residual test on a continuous risk score (p >= 0.05 supports PH)."""
+    df = pd.DataFrame(
+        {
+            "time": np.asarray(time, dtype=float),
+            "event": np.asarray(event, dtype=int),
+            "risk": np.asarray(risk, dtype=float),
+        }
+    )
+    if df["event"].sum() < 10 or df["risk"].std() < 1e-8:
+        return {"test_statistic": 0.0, "p_value": 1.0, "ph_supported": True}
+    try:
+        from lifelines.statistics import proportional_hazard_test
+
+        cph = CoxPHFitter(penalizer=0.01)
+        cph.fit(df, duration_col="time", event_col="event")
+        res = proportional_hazard_test(cph, df, time_transform="rank")
+        p_val = float(res.summary.loc["risk", "p"])
+        stat = float(res.summary.loc["risk", "test_statistic"])
+        return {"test_statistic": stat, "p_value": p_val, "ph_supported": bool(p_val >= 0.05)}
+    except Exception:
+        return {"test_statistic": float("nan"), "p_value": float("nan"), "ph_supported": False}
+
+
+def subgroup_performance_audit(
+    clinical: pd.DataFrame,
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    time: np.ndarray | None = None,
+    event: np.ndarray | None = None,
+    risk: np.ndarray | None = None,
+) -> pd.DataFrame:
+    """Audit model fairness across sex and median-split age strata (FDA/HAI style)."""
+    groups: dict[str, np.ndarray] = {}
+    if "sex" in clinical.columns:
+        sex = pd.to_numeric(clinical["sex"], errors="coerce").to_numpy()
+        groups["sex_female"] = sex == 0.0
+        groups["sex_male"] = sex == 1.0
+    if "age" in clinical.columns:
+        age = pd.to_numeric(clinical["age"], errors="coerce").to_numpy()
+        med = float(np.nanmedian(age))
+        groups[f"age_lt_{med:.0f}"] = age < med
+        groups[f"age_ge_{med:.0f}"] = age >= med
+
+    rows = []
+    for label, mask in groups.items():
+        n_g = int(np.sum(mask))
+        if n_g < 15:
+            continue
+        yt, yp = np.asarray(y_true)[mask], np.asarray(y_prob)[mask]
+        auc = float(roc_auc_score(yt, yp)) if len(np.unique(yt)) == 2 else float("nan")
+        c_idx = float("nan")
+        if time is not None and event is not None and risk is not None:
+            c_idx = harrell_c_index(np.asarray(time)[mask], np.asarray(event)[mask], np.asarray(risk)[mask])
+        rows.append({"subgroup": label, "n_patients": n_g, "idh_roc_auc": auc, "os_c_index": c_idx})
+    return pd.DataFrame(rows)
 
 
 
@@ -4394,6 +4527,8 @@ def write_benchmark_report(
     cls_res: dict[str, Any] | None,
     surv_res: dict[str, Any] | None,
     figures: list[str],
+    ph_result: dict[str, Any] | None = None,
+    fairness_df: pd.DataFrame | None = None,
 ) -> Path:
     """Write a complete Markdown benchmark report including TRIPOD+AI checklist."""
     disc = qc["discovery"]
@@ -4504,10 +4639,25 @@ def write_benchmark_report(
         for fig in figures:
             lines.append(f"- `figures/{fig}`")
 
+    if ph_result or (fairness_df is not None and not fairness_df.empty):
+        lines.extend(["", "## 5. Regulatory Diagnostics (PH Assumption & Subgroup Fairness)", ""])
+        if ph_result:
+            oof_ph = ph_result.get("oof", {})
+            ext_ph = ph_result.get("external", {})
+            lines.append(
+                f"- **Schoenfeld PH test (`{ph_result.get('model')}`):** "
+                f"OOF p={oof_ph.get('p_value', float('nan')):.4f} (supported={oof_ph.get('ph_supported')}), "
+                f"External p={ext_ph.get('p_value', float('nan')):.4f} (supported={ext_ph.get('ph_supported')})"
+            )
+            lines.append("")
+        if fairness_df is not None and not fairness_df.empty:
+            lines.append(_df_to_md(fairness_df))
+            lines.append("")
+
     lines.extend(
         [
             "",
-            "## 5. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist",
+            "## 6. TRIPOD+AI (BMJ 2024) & REMARK Alignment Checklist",
             "",
             "| Domain | Requirement | Status | Evidence in `gliomabench` |",
             "| --- | --- | --- | --- |",
@@ -4541,7 +4691,12 @@ import pytest
 
 from gliomabench.benchmark import _aggregate_patient_oof, assert_disjoint_cohorts
 from gliomabench.data.synthetic import make_synthetic_pair
-from gliomabench.evaluation.metrics import time_dependent_auc
+from gliomabench.evaluation.metrics import (
+    check_proportional_hazards,
+    expected_calibration_error,
+    subgroup_performance_audit,
+    time_dependent_auc,
+)
 from gliomabench.evaluation.stat_tests import paired_bootstrap_ci
 
 
@@ -4586,6 +4741,50 @@ def test_ipcw_time_dependent_auc_accepts_reference_censoring():
     r_ev = -0.002 * t_ev + rng.normal(0, 0.3, size=100)
     auc = time_dependent_auc(t_ev, e_ev, r_ev, horizon=400.0, ref_time=t_tr, ref_event=e_tr)
     assert 0.55 < auc <= 1.0
+
+
+def test_end_to_end_permutation_null_collapses_to_chance():
+    """Stanford gold-standard zero-leakage proof: shuffled labels must score near 0.50."""
+    from sklearn.metrics import roc_auc_score
+
+    from gliomabench.models.classification import EarlyFusionElasticNet, MultiblockSPLSDA
+    from gliomabench.preprocessing.pipeline import MultiOmicsPreprocessor
+    from gliomabench.preprocessing.splits import make_cv_splits
+
+    disc, _ = make_synthetic_pair(n_discovery=160, n_external=40, seed=101)
+    rng = np.random.default_rng(101)
+    y_perm = rng.permutation(disc.y)
+    splits = make_cv_splits(disc, n_splits=4, seed=101)
+
+    for model_cls in (EarlyFusionElasticNet, MultiblockSPLSDA):
+        oof = np.zeros(disc.n_samples, dtype=float)
+        for fold, (tr_idx, va_idx) in enumerate(splits):
+            tr, va = disc.subset(tr_idx), disc.subset(va_idx)
+            prep = MultiOmicsPreprocessor(top_k_per_omic={"rna": 30, "methylation": 30, "cnv": 25, "mutation": 20})
+            X_tr, C_tr = prep.fit_transform(tr.modalities, tr.clinical_features(), batch=tr.batch)
+            X_va, C_va = prep.transform(va.modalities, va.clinical_features(), batch=va.batch)
+            model = model_cls(seed=101 + fold)
+            model.fit(X_tr, C_tr, y_perm[tr_idx], prep.feature_names)
+            oof[va_idx] = model.predict_proba(X_va, C_va)
+        auc = float(roc_auc_score(y_perm, oof))
+        assert 0.35 <= auc <= 0.65, f"Potential leakage under null permutation! {model_cls.__name__} AUC={auc:.3f}"
+
+
+def test_ece_ph_assumption_and_subgroup_audit():
+    y = np.array([0, 0, 1, 1] * 20)
+    p = np.array([0.05, 0.1, 0.9, 0.95] * 20)
+    assert 0.0 <= expected_calibration_error(y, p) <= 0.12
+
+    rng = np.random.default_rng(3)
+    disc, _ = make_synthetic_pair(n_discovery=120, n_external=40, seed=3)
+    risk = rng.normal(0.0, 1.0, size=disc.n_samples)
+    ph = check_proportional_hazards(disc.time, disc.event, risk)
+    assert "p_value" in ph and "ph_supported" in ph
+
+    prob = np.clip(disc.y * 0.7 + 0.15 + rng.normal(0, 0.05, disc.n_samples), 0.01, 0.99)
+    sg = subgroup_performance_audit(disc.clinical, disc.y, prob, disc.time, disc.event, risk)
+    assert len(sg) == 4
+    assert {"subgroup", "n_patients", "idh_roc_auc", "os_c_index"}.issubset(sg.columns)
 
 
 

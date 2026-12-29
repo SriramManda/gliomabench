@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from lifelines import KaplanMeierFitter
+import pandas as pd
+from lifelines import CoxPHFitter, KaplanMeierFitter
 from lifelines.statistics import logrank_test
 from lifelines.utils import concordance_index
 from sklearn.linear_model import LogisticRegression
@@ -31,6 +32,22 @@ def calibration_slope_intercept(y_true: np.ndarray, y_prob: np.ndarray) -> tuple
     return float(lr.coef_[0, 0]), float(lr.intercept_[0])
 
 
+def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Compute binned Expected Calibration Error (ECE; lower is better calibrated)."""
+    y = np.asarray(y_true, dtype=float)
+    p = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(y)
+    if n == 0:
+        return 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        mask = (p >= lo) & (p < hi if hi < 1.0 else p <= hi)
+        if np.any(mask):
+            ece += (float(np.sum(mask)) / n) * abs(float(np.mean(y[mask]) - np.mean(p[mask])))
+    return float(ece)
+
+
 def classification_metrics(
     y_true: np.ndarray,
     y_prob: np.ndarray,
@@ -48,6 +65,7 @@ def classification_metrics(
         "balanced_acc": float(balanced_accuracy_score(y, pred)),
         "brier_score": float(brier_score_loss(y, p)),
         "log_loss": float(log_loss(y, p)),
+        "ece": expected_calibration_error(y, p),
         "cal_slope": slope,
         "cal_intercept": intercept,
     }
@@ -228,3 +246,65 @@ def survival_metrics(
             time, event, risk, float(h), ref_time=ref_time, ref_event=ref_event
         )
     return out
+
+
+def check_proportional_hazards(
+    time: np.ndarray,
+    event: np.ndarray,
+    risk: np.ndarray,
+) -> dict[str, float | bool]:
+    """Run Schoenfeld-residual test on a continuous risk score (p >= 0.05 supports PH)."""
+    df = pd.DataFrame(
+        {
+            "time": np.asarray(time, dtype=float),
+            "event": np.asarray(event, dtype=int),
+            "risk": np.asarray(risk, dtype=float),
+        }
+    )
+    if df["event"].sum() < 10 or df["risk"].std() < 1e-8:
+        return {"test_statistic": 0.0, "p_value": 1.0, "ph_supported": True}
+    try:
+        from lifelines.statistics import proportional_hazard_test
+
+        cph = CoxPHFitter(penalizer=0.01)
+        cph.fit(df, duration_col="time", event_col="event")
+        res = proportional_hazard_test(cph, df, time_transform="rank")
+        p_val = float(res.summary.loc["risk", "p"])
+        stat = float(res.summary.loc["risk", "test_statistic"])
+        return {"test_statistic": stat, "p_value": p_val, "ph_supported": bool(p_val >= 0.05)}
+    except Exception:
+        return {"test_statistic": float("nan"), "p_value": float("nan"), "ph_supported": False}
+
+
+def subgroup_performance_audit(
+    clinical: pd.DataFrame,
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    time: np.ndarray | None = None,
+    event: np.ndarray | None = None,
+    risk: np.ndarray | None = None,
+) -> pd.DataFrame:
+    """Audit model fairness across sex and median-split age strata (FDA/HAI style)."""
+    groups: dict[str, np.ndarray] = {}
+    if "sex" in clinical.columns:
+        sex = pd.to_numeric(clinical["sex"], errors="coerce").to_numpy()
+        groups["sex_female"] = sex == 0.0
+        groups["sex_male"] = sex == 1.0
+    if "age" in clinical.columns:
+        age = pd.to_numeric(clinical["age"], errors="coerce").to_numpy()
+        med = float(np.nanmedian(age))
+        groups[f"age_lt_{med:.0f}"] = age < med
+        groups[f"age_ge_{med:.0f}"] = age >= med
+
+    rows = []
+    for label, mask in groups.items():
+        n_g = int(np.sum(mask))
+        if n_g < 15:
+            continue
+        yt, yp = np.asarray(y_true)[mask], np.asarray(y_prob)[mask]
+        auc = float(roc_auc_score(yt, yp)) if len(np.unique(yt)) == 2 else float("nan")
+        c_idx = float("nan")
+        if time is not None and event is not None and risk is not None:
+            c_idx = harrell_c_index(np.asarray(time)[mask], np.asarray(event)[mask], np.asarray(risk)[mask])
+        rows.append({"subgroup": label, "n_patients": n_g, "idh_roc_auc": auc, "os_c_index": c_idx})
+    return pd.DataFrame(rows)

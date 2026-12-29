@@ -260,11 +260,14 @@ def fetch_cbioportal_glioma(
         raise ValueError(f"Could not determine IDH status for study '{study_id}'.")
 
     clin["subtype"] = np.where(clin["idh_status"] == 1, "IDH_mut", "IDH_wt")
-    clin["batch"] = (
-        clinical_raw["TSS_CODE"].fillna("TCGA")
-        if "TSS_CODE" in clinical_raw.columns
-        else pd.Series("TCGA", index=clin.index)
-    )
+    if "TSS_CODE" in clinical_raw.columns:
+        clin["batch"] = clinical_raw["TSS_CODE"].fillna("TCGA")
+    else:
+        # Derive real hospital Tissue Source Site (TSS) code from TCGA-XX-YYYY barcode.
+        clin["batch"] = [
+            str(pid).split("-")[1] if str(pid).startswith("TCGA-") and len(str(pid).split("-")) >= 3 else "TCGA"
+            for pid in clin.index
+        ]
 
     if exclude_patient_ids:
         clin = clin[~clin.index.isin(exclude_patient_ids)]
