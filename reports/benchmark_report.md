@@ -25,9 +25,9 @@ _In-sample residual batch R² measures technical variance removed; subtype R² c
 | combined_enet | 4 | 0.9934 | 0.9882 | 0.9975 | 0.0276 | 1.2593 | 0.9936 | 0.7444 | 0.8000 |
 | multiblock_splsda | 3 | 0.9933 | 0.9885 | 0.9975 | 0.0299 | 0.8496 | 0.9946 | 0.4594 | 0.6333 |
 | early_enet | 2 | 0.9910 | 0.9842 | 0.9957 | 0.0329 | 0.9448 | 0.9942 | 0.6815 | 0.7333 |
-| late_stack | 2 | 0.9898 | 0.9842 | 0.9950 | 0.0486 | 2.3268 | 0.9858 | 0.6815 | 0.7667 |
+| late_stack | 2 | 0.9898 | 0.9842 | 0.9951 | 0.0481 | 2.3114 | 0.9858 | 0.6899 | 0.7667 |
 | joint_factor | 3 | 0.9889 | 0.9805 | 0.9957 | 0.0364 | 1.3594 | 0.9908 | 0.7821 | 0.7333 |
-| early_histgb | 2 | 0.9728 | 0.9613 | 0.9830 | 0.0650 | 1.2588 | 0.9841 | 0.7737 | 0.7667 |
+| early_histgb | 2 | 0.9728 | 0.9613 | 0.9830 | 0.0650 | 1.2588 | 0.9841 | 0.4804 | 0.7333 |
 | single_rna | 1 | 0.9309 | 0.9109 | 0.9497 | 0.1022 | 0.9390 | 0.9276 | 0.4678 | 0.6000 |
 | single_cnv | 1 | 0.9082 | 0.8798 | 0.9333 | 0.1223 | 1.6154 | 0.9349 | 0.5181 | 0.3667 |
 | single_mutation | 1 | 0.8793 | 0.8491 | 0.9077 | 0.1397 | 1.4445 | 0.8967 | 0.5810 | 0.5667 |
@@ -42,7 +42,7 @@ _In-sample residual batch R² measures technical variance removed; subtype R² c
 | combined_enet | clinical_logit | 0.9934 | 0.8589 | 0.1345 | 8.2927 | 0.0000 | 0.0000 |
 | multiblock_splsda | clinical_logit | 0.9933 | 0.8589 | 0.1345 | 7.6978 | 0.0000 | 0.0000 |
 | early_enet | clinical_logit | 0.9910 | 0.8589 | 0.1322 | 7.4905 | 0.0000 | 0.0000 |
-| late_stack | clinical_logit | 0.9898 | 0.8589 | 0.1309 | 7.4779 | 0.0000 | 0.0000 |
+| late_stack | clinical_logit | 0.9898 | 0.8589 | 0.1309 | 7.4772 | 0.0000 | 0.0000 |
 | joint_factor | clinical_logit | 0.9889 | 0.8589 | 0.1300 | 7.2823 | 0.0000 | 0.0000 |
 | early_histgb | clinical_logit | 0.9728 | 0.8589 | 0.1140 | 6.1673 | 0.0000 | 0.0000 |
 | single_rna | clinical_logit | 0.9309 | 0.8589 | 0.0721 | 3.7147 | 0.0002 | 0.0003 |
@@ -60,32 +60,32 @@ _Descriptive rank aggregation across multi-omic CV models; univariate FDR screen
 
 | feature | modality | gene | is_known_driver | selection_freq | mean_norm_weight | mean_rank |
 | --- | --- | --- | --- | --- | --- | --- |
-| cnv__CDKN2A | cnv | CDKN2A | True | 0.7273 | 0.6770 | 6.1500 |
-| cnv__PTEN | cnv | PTEN | True | 0.7273 | 0.6500 | 6.7750 |
-| methylation__MGMT | methylation | MGMT | True | 0.7091 | 0.7605 | 9.2000 |
-| mutation__ATRX | mutation | ATRX | True | 0.6727 | 0.7881 | 26.7500 |
-| mutation__IDH1 | mutation | IDH1 | True | 0.6364 | 0.7479 | 40.6000 |
-| rna__PDGFRA | rna | PDGFRA | True | 0.6364 | 0.6051 | 47.8750 |
-| mutation__EGFR | mutation | EGFR | True | 0.6364 | 0.5555 | 47.5250 |
-| cnv__EGFR | cnv | EGFR | True | 0.5818 | 0.7519 | 4.4688 |
-| rna__MET | rna | MET | True | 0.5636 | 0.4946 | 62.2500 |
-| cnv__CDK4 | cnv | CDK4 | True | 0.5455 | 0.5205 | 13.0938 |
-| rna__EGFR | rna | EGFR | True | 0.5455 | 0.4736 | 62.1500 |
-| rna__MDM2 | rna | MDM2 | True | 0.5455 | 0.4499 | 66.0250 |
-| rna__FUBP1 | rna | FUBP1 | True | 0.5091 | 0.4691 | 66.9750 |
-| rna__CHI3L1 | rna | CHI3L1 | True | 0.5091 | 0.4587 | 65.2250 |
-| mutation__CIC | mutation | CIC | True | 0.5091 | 0.4484 | 55.0250 |
+| mutation__ATRX | mutation | ATRX | True | 0.7273 | 0.8362 | 4.3500 |
+| mutation__IDH1 | mutation | IDH1 | True | 0.7273 | 0.8163 | 3.3250 |
+| methylation__MGMT | methylation | MGMT | True | 0.7273 | 0.7783 | 6.0000 |
+| cnv__CDKN2A | cnv | CDKN2A | True | 0.7273 | 0.7101 | 6.2750 |
+| cnv__PTEN | cnv | PTEN | True | 0.7273 | 0.6881 | 6.7000 |
+| rna__PDGFRA | rna | PDGFRA | True | 0.7091 | 0.6397 | 9.4250 |
+| mutation__EGFR | mutation | EGFR | True | 0.6545 | 0.5586 | 27.3500 |
+| rna__MET | rna | MET | True | 0.6545 | 0.5142 | 13.7000 |
+| rna__EGFR | rna | EGFR | True | 0.6182 | 0.4941 | 24.3500 |
+| rna__MDM2 | rna | MDM2 | True | 0.6182 | 0.4593 | 28.2500 |
+| cnv__EGFR | cnv | EGFR | True | 0.5636 | 0.7553 | 5.6562 |
+| rna__CHI3L1 | rna | CHI3L1 | True | 0.5636 | 0.4650 | 27.5500 |
+| rna__FUBP1 | rna | FUBP1 | True | 0.5455 | 0.4739 | 30.4750 |
+| cnv__CDK4 | cnv | CDK4 | True | 0.5273 | 0.5374 | 13.5625 |
+| mutation__CIC | mutation | CIC | True | 0.5091 | 0.4494 | 44.2750 |
 
 ### Pathway Enrichment (Hypergeometric + BH-FDR)
 
 | pathway | overlap_count | pathway_size | expected | p_value | genes | fdr_q |
 | --- | --- | --- | --- | --- | --- | --- |
-| IDH_Oncometabolite_CIMP | 4 | 8 | 0.3200 | 0.0001 | IDH1, MGMT, SOX2, TET2 | 0.0002 |
-| p53_Cell_Cycle_RB | 4 | 8 | 0.3200 | 0.0001 | CDK4, CDKN2A, MDM2, RB1 | 0.0002 |
-| Mesenchymal_Angiogenesis_Hypoxia | 4 | 8 | 0.3200 | 0.0001 | CHI3L1, NES, VEGFA, VIM | 0.0002 |
-| RTK_RAS_PI3K_Signaling | 4 | 9 | 0.3600 | 0.0002 | EGFR, MET, PDGFRA, PTEN | 0.0003 |
-| Oligodendroglioma_1p19q | 3 | 8 | 0.3200 | 0.0028 | CIC, FUBP1, MAP2 | 0.0034 |
-| Chromatin_Telomere_Maintenance | 1 | 6 | 0.2400 | 0.2206 | ATRX | 0.2206 |
+| IDH_Oncometabolite_CIMP | 6 | 8 | 0.3400 | 0.0000 | IDH1, MGMT, OLIG2, SLC2A1, SOX2, TET2 | 0.0000 |
+| Oligodendroglioma_1p19q | 4 | 8 | 0.3400 | 0.0002 | CIC, FUBP1, MAP2, OLIG2 | 0.0003 |
+| Mesenchymal_Angiogenesis_Hypoxia | 4 | 8 | 0.3400 | 0.0002 | CHI3L1, NES, VEGFA, VIM | 0.0003 |
+| RTK_RAS_PI3K_Signaling | 4 | 9 | 0.3800 | 0.0003 | EGFR, MET, PDGFRA, PTEN | 0.0004 |
+| p53_Cell_Cycle_RB | 3 | 8 | 0.3400 | 0.0032 | CDK4, CDKN2A, MDM2 | 0.0039 |
+| Chromatin_Telomere_Maintenance | 1 | 6 | 0.2600 | 0.2305 | ATRX | 0.2305 |
 
 ## 3. Overall Survival Leaderboard (Right-Censored OS)
 
@@ -93,12 +93,12 @@ _Descriptive rank aggregation across multi-omic CV models; univariate FDR screen
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | combined_cox | 4 | 0.7432 | 0.7106 | 0.7697 | 0.1698 | 0.7095 | 0.0000 | 0.5013 |
 | late_cox_stack | 2 | 0.7355 | 0.7040 | 0.7616 | 0.1746 | 0.7038 | 0.0000 | 0.5223 |
-| single_rna | 1 | 0.7253 | 0.6973 | 0.7566 | 0.1806 | 0.6953 | 0.0000 | 0.5307 |
-| joint_factor_cox | 3 | 0.7185 | 0.6815 | 0.7500 | 0.1855 | 0.7028 | 0.0000 | 0.7821 |
-| early_cox | 2 | 0.7118 | 0.6775 | 0.7433 | 0.1853 | 0.6814 | 0.0000 | 0.5516 |
+| single_rna | 1 | 0.7253 | 0.6973 | 0.7566 | 0.1806 | 0.6952 | 0.0000 | 0.5307 |
+| joint_factor_cox | 3 | 0.7185 | 0.6815 | 0.7500 | 0.1855 | 0.7027 | 0.0000 | 0.7821 |
+| early_cox | 2 | 0.7118 | 0.6775 | 0.7434 | 0.1853 | 0.6814 | 0.0000 | 0.5516 |
 | block_weighted_cox | 4 | 0.7117 | 0.6760 | 0.7436 | 0.1843 | 0.6773 | 0.0000 | 0.5474 |
-| clinical_cox | 0 | 0.6762 | 0.6435 | 0.7088 | 0.2025 | 0.6591 | 0.0000 | — |
-| single_mutation | 1 | 0.6261 | 0.5868 | 0.6653 | 0.2192 | 0.6009 | 0.0000 | 0.5307 |
+| clinical_cox | 0 | 0.6763 | 0.6435 | 0.7088 | 0.2025 | 0.6591 | 0.0000 | — |
+| single_mutation | 1 | 0.6260 | 0.5868 | 0.6653 | 0.2192 | 0.6009 | 0.0000 | 0.5307 |
 | single_methylation | 1 | 0.5976 | 0.5650 | 0.6378 | 0.2366 | 0.5819 | 0.0072 | 0.3756 |
 | single_cnv | 1 | 0.5857 | 0.5507 | 0.6216 | 0.2270 | 0.5973 | 0.0000 | 0.4678 |
 
@@ -107,14 +107,14 @@ _Descriptive rank aggregation across multi-omic CV models; univariate FDR screen
 | model | vs_baseline | delta_c_index | ci_low | ci_high | p_value | fdr_q |
 | --- | --- | --- | --- | --- | --- | --- |
 | combined_cox | clinical_cox | 0.0669 | 0.0480 | 0.0869 | 0.0000 | 0.0000 |
-| late_cox_stack | clinical_cox | 0.0592 | 0.0294 | 0.0918 | 0.0000 | 0.0000 |
-| single_rna | clinical_cox | 0.0490 | 0.0175 | 0.0844 | 0.0080 | 0.0120 |
+| late_cox_stack | clinical_cox | 0.0592 | 0.0295 | 0.0918 | 0.0000 | 0.0000 |
+| single_rna | clinical_cox | 0.0490 | 0.0175 | 0.0846 | 0.0080 | 0.0120 |
 | joint_factor_cox | clinical_cox | 0.0423 | 0.0091 | 0.0754 | 0.0080 | 0.0120 |
 | early_cox | clinical_cox | 0.0355 | 0.0019 | 0.0712 | 0.0400 | 0.0450 |
-| block_weighted_cox | clinical_cox | 0.0354 | 0.0002 | 0.0700 | 0.0480 | 0.0480 |
-| single_mutation | clinical_cox | -0.0502 | -0.0912 | -0.0041 | 0.0400 | 0.0450 |
+| block_weighted_cox | clinical_cox | 0.0354 | 0.0002 | 0.0700 | 0.0560 | 0.0560 |
+| single_mutation | clinical_cox | -0.0502 | -0.0912 | -0.0042 | 0.0400 | 0.0450 |
 | single_methylation | clinical_cox | -0.0786 | -0.1177 | -0.0266 | 0.0000 | 0.0000 |
-| single_cnv | clinical_cox | -0.0905 | -0.1286 | -0.0476 | 0.0000 | 0.0000 |
+| single_cnv | clinical_cox | -0.0905 | -0.1286 | -0.0477 | 0.0000 | 0.0000 |
 
 ### Top 15 Consensus Prognostic Biomarkers (Survival)
 

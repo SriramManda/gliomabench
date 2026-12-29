@@ -14,7 +14,7 @@ import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, train_test_split
 
 from gliomabench.models.base import ModelSpec
 
@@ -202,20 +202,45 @@ class EarlyFusionHistGB:
     def fit(self, mods, clinical, y, feature_names):
         self.order_ = sorted(mods.keys())
         X, _ = _concat_blocks(mods, self.order_)
-        self.clf.fit(X, y)
         names = _flatten_names(feature_names, self.order_)
-        # Real model-specific permutation importance (no marginal correlation proxy!).
-        perm = permutation_importance(
-            self.clf,
-            X,
-            y,
-            scoring="roc_auc",
-            n_repeats=3,
-            random_state=self.seed,
-        )
+        # Compute permutation importance on a clean internal 80/20 holdout split
+        # so importance reflects generalization rather than memorized training splits.
+        if len(y) >= 40 and np.min(np.bincount(y)) >= 5:
+            X_imp_tr, X_imp_va, y_imp_tr, y_imp_va = train_test_split(
+                X, y, test_size=0.2, stratify=y, random_state=self.seed
+            )
+            imp_model = HistGradientBoostingClassifier(
+                max_depth=4,
+                max_iter=120,
+                learning_rate=0.06,
+                l2_regularization=2.0,
+                min_samples_leaf=15,
+                random_state=self.seed,
+            )
+            imp_model.fit(X_imp_tr, y_imp_tr)
+            perm = permutation_importance(
+                imp_model,
+                X_imp_va,
+                y_imp_va,
+                scoring="roc_auc",
+                n_repeats=5,
+                random_state=self.seed,
+            )
+        else:
+            self.clf.fit(X, y)
+            perm = permutation_importance(
+                self.clf,
+                X,
+                y,
+                scoring="roc_auc",
+                n_repeats=3,
+                random_state=self.seed,
+            )
         self.weights_ = {
             n: float(max(val, 0.0)) for n, val in zip(names, perm.importances_mean)
         }
+        # Refit final predictor on 100% of training fold.
+        self.clf.fit(X, y)
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
@@ -262,7 +287,7 @@ class LateFusionStacker:
             full_clf.fit(X, y)
             self.heads_[mod] = full_clf
 
-        self.meta_ = _make_cv_logit(cs=(0.05, 0.2, 0.5, 1.5, 5.0), seed=self.seed)
+        self.meta_ = _make_cv_logit(cs=(0.1, 0.3, 1.0, 3.0, 10.0, 30.0), seed=self.seed)
         self.meta_.fit(oof_meta, y)
 
         meta_w = np.abs(_extract_coef_1d(self.meta_))

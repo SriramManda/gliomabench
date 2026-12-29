@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from lifelines import KaplanMeierFitter
 from lifelines.statistics import logrank_test
+from lifelines.utils import concordance_index
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     average_precision_score,
@@ -53,26 +54,19 @@ def classification_metrics(
 
 
 def harrell_c_index(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> float:
-    """Compute exact Harrell's concordance index (higher risk = shorter expected survival)."""
+    """Compute exact Harrell's concordance index (matches lifelines, handles all ties).
+
+    Higher predicted risk corresponds to shorter expected survival time.
+    """
     t = np.asarray(time, dtype=float)
     e = np.asarray(event, dtype=int)
     r = np.asarray(risk, dtype=float)
-    n = len(t)
-    concordant = 0.0
-    permissible = 0.0
-
-    for i in range(n):
-        if e[i] != 1:
-            continue
-        # Compare subject i against subjects j with strictly later follow-up time.
-        later = t > t[i]
-        if not np.any(later):
-            continue
-        diff = r[i] - r[later]
-        permissible += float(np.sum(later))
-        concordant += float(np.sum(diff > 0)) + 0.5 * float(np.sum(diff == 0))
-
-    return float(concordant / permissible) if permissible > 0 else 0.5
+    if e.sum() == 0 or len(t) < 2:
+        return 0.5
+    try:
+        return float(concordance_index(t, -r, e))
+    except ZeroDivisionError:
+        return 0.5
 
 
 def _estimate_censoring_km(time: np.ndarray, event: np.ndarray) -> KaplanMeierFitter:
@@ -142,8 +136,8 @@ def integrated_brier_score(
 
     briers: list[float] = []
     for j, h in enumerate(valid_h):
-        g_h = float(max(km_c.predict(h), 1e-3))
-        g_t = np.maximum(np.asarray(km_c.predict(t), dtype=float), 1e-3)
+        g_h = float(max(km_c.predict(h), 0.05))
+        g_t = np.maximum(np.asarray(km_c.predict(t), dtype=float), 0.05)
         died_before = (t <= h) & (e == 1)
         alive_after = t > h
         term1 = np.where(died_before, (0.0 - surv_probs[:, j]) ** 2 / g_t, 0.0)
@@ -177,7 +171,7 @@ def time_dependent_auc(
     e_ref = e if ref_event is None else np.asarray(ref_event, dtype=int)
     km_c = _estimate_censoring_km(t_ref, e_ref)
 
-    case_weights = 1.0 / np.maximum(np.asarray(km_c.predict(t[cases]), dtype=float), 1e-3)
+    case_weights = 1.0 / np.maximum(np.asarray(km_c.predict(t[cases]), dtype=float), 0.05)
     ctrl_weights = np.ones(int(controls.sum()), dtype=float)
     y_bin = np.concatenate([np.ones(int(cases.sum())), np.zeros(int(controls.sum()))])
     scores = np.concatenate([r[cases], r[controls]])

@@ -5,7 +5,7 @@ multiblock_splsda,none (full),0.9945582422095589
 joint_factor,none (full),0.9907592792237794
 combined_enet,none (full),0.9935828327942913
 early_enet,rna,0.9748447045536219
-late_stack,rna,0.9860362441603778
+late_stack,rna,0.9861902561733149
 multiblock_splsda,rna,0.9820319318240156
 joint_factor,rna,0.9717131269572361
 combined_enet,rna,0.9862929308486061
@@ -15,7 +15,7 @@ multiblock_splsda,methylation,0.9902972431849684
 joint_factor,methylation,0.9810051850711021
 combined_enet,methylation,0.988038400328559
 early_enet,cnv,0.9872170029262282
-late_stack,cnv,0.9743826685148108
+late_stack,cnv,0.9743313311771652
 multiblock_splsda,cnv,0.988346424354433
 joint_factor,cnv,0.9834693772780944
 combined_enet,cnv,0.9879357256532675

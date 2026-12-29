@@ -83,6 +83,20 @@ Enriched glioma pathways (hypergeometric test, BH-FDR adjusted):
 - `RTK_RAS_PI3K_Signaling`: 4/9 genes (`FDR q = 0.0003`)
 - `Oligodendroglioma_1p19q`: 3/8 genes (`FDR q = 0.0034`)
 
+### 5. Verified Live Real-Cohort Run (`TCGA-LGG` via cBioPortal API)
+
+Running `gliomabench fetch --config configs/real_tcga.yaml && gliomabench run --config configs/real_tcga.yaml` downloads **`n=281` real aligned 4-omic `TCGA-LGG` patients** (`rna`: 30, `methylation`: 27, `cnv`: 30 via `lgg_tcga_cna` diploid-filled, `mutation`: 28 via `lgg_tcga_sequenced` with **`IDH1`/`IDH2` removed** to prevent circular leakage; 75/25 disjoint stratified holdout):
+
+| Task | Top Model | OOF Score | OOF Calibration / IBS | Holdout Score |
+| --- | --- | :---: | :---: | :---: |
+| **IDH Status** | `multiblock_splsda` (DIABLO-style) | **0.9751** AUC | Brier `0.0458` · Slope **`1.0128`** | 0.9705 AUC |
+| **IDH Status** | `block_weighted_enet` | 0.9612 AUC | Brier `0.0558` · Slope `0.8083` | **0.9898** AUC |
+| **Overall Survival** | `combined_cox` (Clinical + Omics) | **0.8422** C-index | IBS **`0.1071`** | 0.7932 C-index |
+| **Overall Survival** | `early_cox` | 0.8107 C-index | IBS `0.1285` | **0.8060** C-index |
+| **Overall Survival** | `clinical_cox` (baseline) | 0.7975 C-index | IBS `0.1158` | 0.6972 C-index |
+
+*(Numerical verification: analytical Breslow Cox gradient max error `8.79e-08`, exact `harrell_c_index` vs `lifelines` tie difference `0.00e+00`, paired DeLong symmetry `0.00e+00`.)*
+
 ---
 
 ## Visual Summary

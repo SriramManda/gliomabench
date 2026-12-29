@@ -6,10 +6,10 @@ data:
   processed_dir: data/processed
   output_dir: reports_real
   cbioportal_base: https://www.cbioportal.org/api
-  discovery_study: lgggbm_tcga_pub
-  # Empty external_study forces a clean disjoint 25% patient holdout split of
-  # lgggbm_tcga_pub instead of using an overlapping TCGA GBM cohort. Supply a
-  # truly independent non-TCGA cohort (e.g., CGGA) for cross-cohort validation.
+  discovery_study: lgg_tcga
+  # Empty external_study forces a clean disjoint 75/25 stratified patient holdout of
+  # lgg_tcga (all 4 omics: RNA-seq, HM450 methylation, GISTIC CNV, mutations) instead
+  # of an overlapping TCGA cohort. Supply a non-TCGA cohort (e.g., CGGA) for external.
   external_study: ""
   modalities:
     - rna
