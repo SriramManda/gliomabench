@@ -1,0 +1,77 @@
+Directory structure:
+└── gliomabench/
+    ├── README.md
+    ├── Dockerfile
+    ├── LICENSE
+    ├── Makefile
+    ├── pyproject.toml
+    ├── app/
+    │   └── dashboard.py
+    ├── configs/
+    │   ├── default.yaml
+    │   └── real_tcga.yaml
+    ├── data/
+    │   └── raw/
+    │       └── .gitkeep
+    ├── docs/
+    │   └── architecture.md
+    ├── reports/
+    │   ├── benchmark_report.md
+    │   ├── biomarkers/
+    │   │   ├── idh_consensus_biomarkers.csv
+    │   │   ├── idh_pathway_enrichment.csv
+    │   │   ├── survival_consensus_biomarkers.csv
+    │   │   └── survival_pathway_enrichment.csv
+    │   └── metrics/
+    │       ├── classification_dca.csv
+    │       ├── classification_delong.csv
+    │       ├── classification_leaderboard.csv
+    │       ├── missing_modality_ablation.csv
+    │       ├── qc_summary.json
+    │       ├── survival_leaderboard.csv
+    │       └── survival_vs_clinical.csv
+    ├── scripts/
+    │   ├── build_diagram.py
+    │   ├── build_digest.py
+    │   └── diablo_runner.R
+    ├── src/
+    │   └── gliomabench/
+    │       ├── __init__.py
+    │       ├── benchmark.py
+    │       ├── cli.py
+    │       ├── config.py
+    │       ├── data/
+    │       │   ├── __init__.py
+    │       │   ├── cohort.py
+    │       │   ├── drivers.py
+    │       │   ├── fetch.py
+    │       │   └── synthetic.py
+    │       ├── evaluation/
+    │       │   ├── __init__.py
+    │       │   ├── biology.py
+    │       │   ├── metrics.py
+    │       │   ├── stability.py
+    │       │   └── stat_tests.py
+    │       ├── models/
+    │       │   ├── __init__.py
+    │       │   ├── base.py
+    │       │   ├── classification.py
+    │       │   └── survival.py
+    │       ├── preprocessing/
+    │       │   ├── __init__.py
+    │       │   ├── batch.py
+    │       │   ├── pipeline.py
+    │       │   └── splits.py
+    │       └── reporting/
+    │           ├── __init__.py
+    │           ├── plots.py
+    │           └── report.py
+    ├── tests/
+    │   ├── test_docs.py
+    │   ├── test_models.py
+    │   ├── test_no_leakage.py
+    │   ├── test_pipeline_e2e.py
+    │   └── test_stats.py
+    └── .github/
+        └── workflows/
+            └── ci.yml

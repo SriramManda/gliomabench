@@ -1,0 +1,21 @@
+model,dropped_modality,ext_roc_auc
+early_enet,none (full),0.994558242209559
+late_stack,none (full),0.9859849068227322
+multiblock_splsda,none (full),0.9948662662354331
+joint_factor,none (full),0.9916320139637559
+early_enet,rna,0.9827506545510549
+late_stack,rna,0.9742286565018738
+multiblock_splsda,rna,0.9819805944863699
+joint_factor,rna,0.9729965603983778
+early_enet,methylation,0.9912726526002362
+late_stack,methylation,0.9832126905898659
+multiblock_splsda,methylation,0.990656604548488
+joint_factor,methylation,0.9814672211099132
+early_enet,cnv,0.9889111350685353
+late_stack,cnv,0.9742799938395195
+multiblock_splsda,cnv,0.988346424354433
+joint_factor,cnv,0.984290774680425
+early_enet,mutation,0.9894245084449921
+late_stack,mutation,0.9711484162431336
+multiblock_splsda,mutation,0.9896298577955747
+joint_factor,mutation,0.9832640279275118

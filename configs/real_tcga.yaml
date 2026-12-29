@@ -1,0 +1,38 @@
+seed: 42
+mode: real  # Downloads public TCGA-LGG / GBM PanCancer cohort via cBioPortal REST API
+
+data:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  output_dir: reports_real
+  cbioportal_base: https://www.cbioportal.org/api
+  discovery_study: lgggbm_tcga_pub
+  external_study: gbm_tcga_pan_can_atlas_2018
+  modalities:
+    - rna
+    - methylation
+    - cnv
+    - mutation
+
+cv:
+  n_splits: 5
+  n_repeats: 1
+  stratify_col: idh_status
+
+preprocessing:
+  top_k_per_omic:
+    rna: 300
+    methylation: 300
+    cnv: 200
+    mutation: 150
+  scaler: standard
+  apply_batch_correction: true
+
+benchmark:
+  task: both
+  bootstrap_resamples: 1000
+  top_k_biomarkers: 30
+  survival_horizons_days: [365, 1095, 1825]
+  dca_thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+  reference_model: early_enet
+  run_stress_tests: true

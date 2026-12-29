@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Raw and large downloaded data
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Local caches & OS
+.DS_Store
+*.log
+.env
+mlruns/
+
+# Regenerable full digest (keep curated summary/tree in docs/digest)
+digest.txt
+docs/digest/full_digest.txt

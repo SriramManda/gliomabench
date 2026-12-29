@@ -1,0 +1,94 @@
+{
+  "mode": "synthetic",
+  "seed": 42,
+  "discovery": {
+    "cohort": "tcga_glioma",
+    "n_patients": 520,
+    "idh_mutant_count": 322,
+    "idh_mutant_fraction": 0.6192,
+    "os_events": 277,
+    "censoring_rate": 0.4673,
+    "median_followup_days": 311.1,
+    "subtype_counts": {
+      "IDH_wt": 198,
+      "IDH_mut_noncodel": 179,
+      "IDH_mut_codel": 143
+    },
+    "modalities": {
+      "rna": {
+        "n_samples": 520,
+        "n_features": 305,
+        "missing_fraction": 0.0151
+      },
+      "methylation": {
+        "n_samples": 520,
+        "n_features": 345,
+        "missing_fraction": 0.0152
+      },
+      "cnv": {
+        "n_samples": 520,
+        "n_features": 225,
+        "missing_fraction": 0.0149
+      },
+      "mutation": {
+        "n_samples": 520,
+        "n_features": 165,
+        "missing_fraction": 0.0
+      }
+    }
+  },
+  "external": {
+    "cohort": "cgga_validation",
+    "n_patients": 280,
+    "idh_mutant_count": 151,
+    "idh_mutant_fraction": 0.5393,
+    "os_events": 155,
+    "censoring_rate": 0.4464,
+    "median_followup_days": 264.1,
+    "subtype_counts": {
+      "IDH_wt": 129,
+      "IDH_mut_noncodel": 87,
+      "IDH_mut_codel": 64
+    },
+    "modalities": {
+      "rna": {
+        "n_samples": 280,
+        "n_features": 305,
+        "missing_fraction": 0.0151
+      },
+      "methylation": {
+        "n_samples": 280,
+        "n_features": 345,
+        "missing_fraction": 0.0147
+      },
+      "cnv": {
+        "n_samples": 280,
+        "n_features": 225,
+        "missing_fraction": 0.0154
+      },
+      "mutation": {
+        "n_samples": 280,
+        "n_features": 165,
+        "missing_fraction": 0.0
+      }
+    }
+  },
+  "batch_effect_r2": {
+    "rna": {
+      "before_r2": 0.215,
+      "after_r2": 0.0
+    },
+    "methylation": {
+      "before_r2": 0.2059,
+      "after_r2": 0.0
+    },
+    "cnv": {
+      "before_r2": 0.1201,
+      "after_r2": 0.0
+    },
+    "mutation": {
+      "before_r2": 0.0026,
+      "after_r2": 0.0026
+    }
+  }
+}
