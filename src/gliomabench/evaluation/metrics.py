@@ -157,8 +157,14 @@ def time_dependent_auc(
     event: np.ndarray,
     risk: np.ndarray,
     horizon: float,
+    ref_time: np.ndarray | None = None,
+    ref_event: np.ndarray | None = None,
 ) -> float:
-    """Estimate cumulative/dynamic AUC at a fixed clinical time horizon."""
+    """Estimate IPCW-weighted cumulative/dynamic AUC at a fixed clinical horizon.
+
+    Weights cases (T <= h, event=1) by 1 / G(T_i) where G is the censoring
+    Kaplan-Meier estimator fit strictly on the reference (training) cohort.
+    """
     t = np.asarray(time, dtype=float)
     e = np.asarray(event, dtype=int)
     r = np.asarray(risk, dtype=float)
@@ -166,9 +172,17 @@ def time_dependent_auc(
     controls = t > horizon
     if cases.sum() < 2 or controls.sum() < 2:
         return float("nan")
+
+    t_ref = t if ref_time is None else np.asarray(ref_time, dtype=float)
+    e_ref = e if ref_event is None else np.asarray(ref_event, dtype=int)
+    km_c = _estimate_censoring_km(t_ref, e_ref)
+
+    case_weights = 1.0 / np.maximum(np.asarray(km_c.predict(t[cases]), dtype=float), 1e-3)
+    ctrl_weights = np.ones(int(controls.sum()), dtype=float)
     y_bin = np.concatenate([np.ones(int(cases.sum())), np.zeros(int(controls.sum()))])
     scores = np.concatenate([r[cases], r[controls]])
-    return float(roc_auc_score(y_bin, scores))
+    weights = np.concatenate([case_weights, ctrl_weights])
+    return float(roc_auc_score(y_bin, scores, sample_weight=weights))
 
 
 def logrank_risk_split(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> dict[str, float]:
@@ -187,11 +201,26 @@ def survival_metrics(
     event: np.ndarray,
     risk: np.ndarray,
     horizons: list[int] | None = None,
+    ref_time: np.ndarray | None = None,
+    ref_event: np.ndarray | None = None,
+    ref_risk: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute full survival discrimination, calibration, and stratification metrics."""
+    """Compute survival discrimination, IPCW calibration, and stratification metrics.
+
+    When evaluating an external validation cohort, pass ref_time/ref_event/ref_risk
+    from the discovery cohort so baseline hazard and censoring KM never leak.
+    """
     hz = horizons or [365, 1095, 1825]
     c_idx = harrell_c_index(time, event, risk)
-    ibs = integrated_brier_score(time, event, risk, horizons=[float(h) for h in hz])
+    ibs = integrated_brier_score(
+        time,
+        event,
+        risk,
+        horizons=[float(h) for h in hz],
+        ref_time=ref_time,
+        ref_event=ref_event,
+        ref_risk=ref_risk,
+    )
     lr = logrank_risk_split(time, event, risk)
     out: dict[str, Any] = {
         "c_index": c_idx,
@@ -201,5 +230,7 @@ def survival_metrics(
     }
     for h in hz:
         yr = round(h / 365.0)
-        out[f"auc_{yr}y"] = time_dependent_auc(time, event, risk, float(h))
+        out[f"auc_{yr}y"] = time_dependent_auc(
+            time, event, risk, float(h), ref_time=ref_time, ref_event=ref_event
+        )
     return out

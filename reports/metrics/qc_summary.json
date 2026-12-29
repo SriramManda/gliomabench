@@ -76,19 +76,27 @@
   "batch_effect_r2": {
     "rna": {
       "before_r2": 0.215,
-      "after_r2": 0.0
+      "after_r2": 0.0,
+      "subtype_before_r2": 0.1868,
+      "subtype_after_r2": 0.1821
     },
     "methylation": {
       "before_r2": 0.2059,
-      "after_r2": 0.0
+      "after_r2": 0.0,
+      "subtype_before_r2": 0.1113,
+      "subtype_after_r2": 0.1111
     },
     "cnv": {
       "before_r2": 0.1201,
-      "after_r2": 0.0
+      "after_r2": 0.0,
+      "subtype_before_r2": 0.0999,
+      "subtype_after_r2": 0.1056
     },
     "mutation": {
       "before_r2": 0.0026,
-      "after_r2": 0.0026
+      "after_r2": 0.0026,
+      "subtype_before_r2": 0.1827,
+      "subtype_after_r2": 0.1827
     }
   }
 }

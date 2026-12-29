@@ -94,7 +94,11 @@ def paired_bootstrap_ci(
     n_resamples: int = 500,
     seed: int = 42,
 ) -> dict[str, float]:
-    """Compute bootstrap 95% CI for a metric or paired difference (A - B)."""
+    """Compute bootstrap 95% CI for a metric or paired difference (A - B).
+
+    Degenerate resamples (e.g., single-class draws) are skipped instead of
+    replaced with the point estimate to avoid artificially narrowing CIs.
+    """
     rng = np.random.default_rng(seed)
     n = len(y_true)
     y = np.asarray(y_true)
@@ -102,17 +106,27 @@ def paired_bootstrap_ci(
     b = np.asarray(pred_b, dtype=float) if pred_b is not None else None
 
     point = float(metric_fn(y, a)) if b is None else float(metric_fn(y, a) - metric_fn(y, b))
-    samples = np.empty(n_resamples, dtype=float)
-    for r in range(n_resamples):
+    valid_samples: list[float] = []
+    max_attempts = int(n_resamples * 1.25) + 10
+    for _ in range(max_attempts):
+        if len(valid_samples) >= n_resamples:
+            break
         idx = rng.integers(0, n, size=n)
         try:
-            if b is None:
-                samples[r] = float(metric_fn(y[idx], a[idx]))
-            else:
-                samples[r] = float(metric_fn(y[idx], a[idx]) - metric_fn(y[idx], b[idx]))
+            val = (
+                float(metric_fn(y[idx], a[idx]))
+                if b is None
+                else float(metric_fn(y[idx], a[idx]) - metric_fn(y[idx], b[idx]))
+            )
+            if np.isfinite(val):
+                valid_samples.append(val)
         except ValueError:
-            samples[r] = point
+            continue
 
+    if len(valid_samples) < 10:
+        return {"estimate": point, "ci_low": float("nan"), "ci_high": float("nan"), "p_value": float("nan")}
+
+    samples = np.asarray(valid_samples, dtype=float)
     lo, hi = np.percentile(samples, [2.5, 97.5])
     if b is not None:
         # Two-sided bootstrap p-value testing H0: diff == 0.

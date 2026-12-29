@@ -1,5 +1,5 @@
 seed: 42
-mode: real  # Downloads public TCGA-LGG / GBM PanCancer cohort via cBioPortal REST API
+mode: real  # Downloads public TCGA-LGG/GBM cohort via cBioPortal REST API
 
 data:
   raw_dir: data/raw
@@ -7,7 +7,10 @@ data:
   output_dir: reports_real
   cbioportal_base: https://www.cbioportal.org/api
   discovery_study: lgggbm_tcga_pub
-  external_study: gbm_tcga_pan_can_atlas_2018
+  # Empty external_study forces a clean disjoint 25% patient holdout split of
+  # lgggbm_tcga_pub instead of using an overlapping TCGA GBM cohort. Supply a
+  # truly independent non-TCGA cohort (e.g., CGGA) for cross-cohort validation.
+  external_study: ""
   modalities:
     - rna
     - methylation
@@ -34,5 +37,5 @@ benchmark:
   top_k_biomarkers: 30
   survival_horizons_days: [365, 1095, 1825]
   dca_thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
-  reference_model: early_enet
+  reference_model: combined_enet
   run_stress_tests: true

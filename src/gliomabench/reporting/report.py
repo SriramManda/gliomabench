@@ -37,20 +37,35 @@ def write_benchmark_report(
     """Write a complete Markdown benchmark report including TRIPOD+AI checklist."""
     disc = qc["discovery"]
     ext = qc["external"]
+    mode_banner = (
+        "> **NOTE — Synthetic Benchmark Demo:** Results below were generated from the biologically "
+        "grounded synthetic glioma simulator (`tcga_glioma` -> `cgga_validation`) with injected batch "
+        "shifts, missingness, and platform shift. Run `gliomabench fetch --config configs/real_tcga.yaml` "
+        "for real public TCGA-LGG/GBM data."
+        if cfg.mode == "synthetic"
+        else "> **Real Public Cohort Run:** Results below were generated from live downloaded TCGA glioma data."
+    )
     lines: list[str] = [
         "# gliomabench Statistical Benchmark Report",
+        "",
+        mode_banner,
         "",
         f"- **Data mode:** `{cfg.mode}` | **Seed:** `{cfg.seed}` | **CV:** `{cfg.cv.n_splits}x{cfg.cv.n_repeats}` stratified by `{cfg.cv.stratify_col}` + event",
         f"- **Discovery cohort (`{disc['cohort']}`):** n={disc['n_patients']} patients, IDH-mut={disc['idh_mutant_count']} ({disc['idh_mutant_fraction']:.1%}), OS events={disc['os_events']} (censoring={disc['censoring_rate']:.1%})",
         f"- **External cohort (`{ext['cohort']}`):** n={ext['n_patients']} patients, IDH-mut={ext['idh_mutant_count']} ({ext['idh_mutant_fraction']:.1%}), OS events={ext['os_events']} (censoring={ext['censoring_rate']:.1%})",
         "",
-        "## 1. Batch-Effect Diagnostics (Top-3 PC R²)",
+        "## 1. Batch-Effect & Biology Preservation Diagnostics (Top-3 PC R²)",
         "",
-        "| Modality | Before EB Adjustment | After Train-Only EB Adjustment |",
-        "| --- | --- | --- |",
+        "_In-sample residual batch R² measures technical variance removed; subtype R² checks that biological signal is preserved._",
+        "",
+        "| Modality | Batch R² (Before) | Batch R² (After EB) | Subtype R² (Before) | Subtype R² (After EB) |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for mod, st in qc["batch_effect_r2"].items():
-        lines.append(f"| `{mod}` | {st['before_r2']:.4f} | {st['after_r2']:.4f} |")
+        lines.append(
+            f"| `{mod}` | {st['before_r2']:.4f} | {st['after_r2']:.4f} | "
+            f"{st.get('subtype_before_r2', 0.0):.4f} | {st.get('subtype_after_r2', 0.0):.4f} |"
+        )
 
     if cls_res is not None:
         lines.extend(
@@ -67,6 +82,7 @@ def write_benchmark_report(
                             "oof_auc_ci_low",
                             "oof_auc_ci_high",
                             "oof_brier",
+                            "oof_cal_slope",
                             "ext_roc_auc",
                             "kuncheva_stability",
                             "driver_recall",
@@ -74,11 +90,13 @@ def write_benchmark_report(
                     ]
                 ),
                 "",
-                f"### Paired DeLong Tests vs `{cls_res['reference_model']}` (BH-FDR Adjusted)",
+                "### Paired DeLong Tests vs Clinical Baseline & Best Single Omic (BH-FDR Adjusted)",
                 "",
                 _df_to_md(cls_res["comparisons"]),
                 "",
                 "### Top 15 Consensus Biomarkers (IDH Classification)",
+                "",
+                "_Descriptive rank aggregation across multi-omic CV models; univariate FDR screens are saved separately as exploratory reference tables._",
                 "",
                 _df_to_md(cls_res["consensus"].head(15)),
                 "",

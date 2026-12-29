@@ -295,6 +295,64 @@ class BlockWeightedCoxModel:
         return dict(self.weights_)
 
 
+class ClinicalPlusMultiOmicsCox:
+    """Tier 4 incremental survival model: clinical covariates + inner-CV stacked omics risk."""
+
+    def __init__(self, l2_penalty: float = 280.0, seed: int = 42) -> None:
+        self.l2_penalty = l2_penalty
+        self.seed = seed
+        self.spec = ModelSpec(
+            name="combined_cox",
+            tier=4,
+            family="clinical_plus_omics",
+            description="Clinical covariates + per-modality Ridge Cox PH risk (incremental model)",
+        )
+        self.order_: list[str] = []
+        self.betas_: dict[str, np.ndarray] = {}
+        self.meta_beta_: np.ndarray | None = None
+        self.meta_mean_: np.ndarray | None = None
+        self.meta_std_: np.ndarray | None = None
+        self.weights_: dict[str, float] = {}
+
+    def fit(self, mods, clinical, time, event, feature_names):
+        self.order_ = sorted(mods.keys())
+        n = len(time)
+        n_clin = clinical.shape[1]
+        oof_risk = np.zeros((n, len(self.order_)), dtype=float)
+        skf = StratifiedKFold(n_splits=4, shuffle=True, random_state=self.seed)
+
+        for j, m in enumerate(self.order_):
+            X = mods[m]
+            for tr, va in skf.split(X, event):
+                b = _fit_ridge_cox(X[tr], time[tr], event[tr], l2_penalty=self.l2_penalty)
+                oof_risk[va, j] = X[va] @ b
+            self.betas_[m] = _fit_ridge_cox(X, time, event, l2_penalty=self.l2_penalty)
+
+        meta_raw = np.hstack([clinical, oof_risk]) if n_clin > 0 else oof_risk
+        self.meta_mean_ = meta_raw.mean(axis=0)
+        self.meta_std_ = np.where(meta_raw.std(axis=0) < 1e-8, 1.0, meta_raw.std(axis=0))
+        meta_std = (meta_raw - self.meta_mean_) / self.meta_std_
+        self.meta_beta_ = _fit_ridge_cox(meta_std, time, event, l2_penalty=3.0)
+
+        omic_meta_w = np.abs(self.meta_beta_[n_clin:])
+        omic_meta_w = omic_meta_w / (omic_meta_w.sum() + 1e-12)
+        self.weights_ = {}
+        for j, m in enumerate(self.order_):
+            for name, val in zip(feature_names[m], np.abs(self.betas_[m]) * omic_meta_w[j]):
+                self.weights_[name] = float(val)
+        return self
+
+    def predict_risk(self, mods, clinical) -> np.ndarray:
+        assert self.meta_beta_ is not None and self.meta_mean_ is not None and self.meta_std_ is not None
+        omic_raw = np.column_stack([mods[m] @ self.betas_[m] for m in self.order_])
+        meta_raw = np.hstack([clinical, omic_raw]) if clinical.shape[1] > 0 else omic_raw
+        scaled = (meta_raw - self.meta_mean_) / self.meta_std_
+        return np.asarray(scaled @ self.meta_beta_, dtype=float)
+
+    def biomarker_weights(self) -> dict[str, float]:
+        return dict(self.weights_)
+
+
 def build_survival_models(modalities: list[str], seed: int = 42) -> list:
     """Instantiate the full tiered glioma overall-survival benchmark ladder."""
     models: list = [ClinicalCoxModel()]
@@ -306,6 +364,7 @@ def build_survival_models(modalities: list[str], seed: int = 42) -> list:
             LateFusionCoxStacker(seed=seed),
             JointFactorCoxModel(),
             BlockWeightedCoxModel(),
+            ClinicalPlusMultiOmicsCox(seed=seed),
         ]
     )
     return models

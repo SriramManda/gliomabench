@@ -1,11 +1,10 @@
-Repository: srirammanda/gliomabench
-Commit: 91990458959a2dd19b3b729b63687526a0a6d257
-Files analyzed: 34
+Directory: Users/sriram/.gemini/antigravity/scratch/gliomabench
+Files analyzed: 35
 
-Estimated tokens: 42.9k
+Estimated tokens: 47.2k
 
 Directory structure:
-└── srirammanda-gliomabench/
+└── gliomabench/
     ├── Makefile
     ├── pyproject.toml
     ├── configs/
@@ -44,6 +43,7 @@ Directory structure:
     │           ├── plots.py
     │           └── report.py
     └── tests/
+        ├── test_audit_fixes.py
         ├── test_docs.py
         ├── test_models.py
         ├── test_no_leakage.py
@@ -204,7 +204,7 @@ benchmark:
 FILE: configs/real_tcga.yaml
 ================================================
 seed: 42
-mode: real  # Downloads public TCGA-LGG / GBM PanCancer cohort via cBioPortal REST API
+mode: real  # Downloads public TCGA-LGG/GBM cohort via cBioPortal REST API
 
 data:
   raw_dir: data/raw
@@ -212,7 +212,10 @@ data:
   output_dir: reports_real
   cbioportal_base: https://www.cbioportal.org/api
   discovery_study: lgggbm_tcga_pub
-  external_study: gbm_tcga_pan_can_atlas_2018
+  # Empty external_study forces a clean disjoint 25% patient holdout split of
+  # lgggbm_tcga_pub instead of using an overlapping TCGA GBM cohort. Supply a
+  # truly independent non-TCGA cohort (e.g., CGGA) for cross-cohort validation.
+  external_study: ""
   modalities:
     - rna
     - methylation
@@ -239,7 +242,7 @@ benchmark:
   top_k_biomarkers: 30
   survival_horizons_days: [365, 1095, 1825]
   dca_thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
-  reference_model: early_enet
+  reference_model: combined_enet
   run_stress_tests: true
 
 
@@ -266,6 +269,7 @@ FILE: src/gliomabench/benchmark.py
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -273,6 +277,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedShuffleSplit
 
 from gliomabench.config import BenchmarkConfig
 from gliomabench.data.cohort import GliomaCohort
@@ -307,22 +312,46 @@ from gliomabench.preprocessing.splits import make_cv_splits
 from gliomabench.reporting.plots import generate_all_figures
 from gliomabench.reporting.report import write_benchmark_report
 
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
+
+def assert_disjoint_cohorts(discovery: GliomaCohort, external: GliomaCohort) -> None:
+    """Abort if any patient barcode appears in both discovery and external cohorts."""
+    overlap = set(discovery.sample_ids) & set(external.sample_ids)
+    if overlap:
+        raise ValueError(
+            f"External validation leakage: {len(overlap)} overlapping patient IDs "
+            f"(e.g. {sorted(overlap)[:5]}) between '{discovery.name}' and '{external.name}'."
+        )
+
 
 def _load_cohorts(cfg: BenchmarkConfig) -> tuple[GliomaCohort, GliomaCohort]:
     if cfg.mode == "real":
-        discovery = fetch_cbioportal_glioma(
+        full_disc = fetch_cbioportal_glioma(
             study_id=cfg.data.discovery_study,
             base_url=cfg.data.cbioportal_base,
             save_dir=cfg.data.processed_dir,
         )
-        external = fetch_cbioportal_glioma(
-            study_id=cfg.data.external_study,
-            base_url=cfg.data.cbioportal_base,
-            save_dir=cfg.data.processed_dir,
-        )
-        return discovery, external
+        if cfg.data.external_study:
+            external = fetch_cbioportal_glioma(
+                study_id=cfg.data.external_study,
+                base_url=cfg.data.cbioportal_base,
+                save_dir=cfg.data.processed_dir,
+                exclude_patient_ids=set(full_disc.sample_ids),
+            )
+            assert_disjoint_cohorts(full_disc, external)
+            return full_disc, external
 
-    return make_synthetic_pair(
+        # Safe disjoint 75/25 stratified patient holdout when no non-TCGA cohort is configured.
+        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.25, random_state=cfg.seed)
+        tr_idx, ex_idx = next(sss.split(np.zeros(full_disc.n_samples), full_disc.y))
+        disc = full_disc.subset(tr_idx)
+        ext = full_disc.subset(ex_idx)
+        ext.name = f"{full_disc.name}_holdout"
+        assert_disjoint_cohorts(disc, ext)
+        return disc, ext
+
+    discovery, external = make_synthetic_pair(
         n_discovery=cfg.data.n_discovery,
         n_external=cfg.data.n_external,
         seed=cfg.seed,
@@ -333,13 +362,15 @@ def _load_cohorts(cfg: BenchmarkConfig) -> tuple[GliomaCohort, GliomaCohort]:
         batch_shift_strength=cfg.data.batch_shift_strength,
         censoring_rate=cfg.data.censoring_rate,
     )
+    assert_disjoint_cohorts(discovery, external)
+    return discovery, external
 
 
 def _measure_batch_effect(
     cohort: GliomaCohort,
     cfg: BenchmarkConfig,
 ) -> dict[str, dict[str, float]]:
-    """Quantify technical batch variance (top-3 PC R^2) before and after adjustment."""
+    """Quantify technical batch R^2 removal AND biological subtype R^2 preservation."""
     prep_no_bc = MultiOmicsPreprocessor(
         top_k_per_omic=cfg.preprocessing.top_k_per_omic,
         scaler=cfg.preprocessing.scaler,
@@ -361,8 +392,26 @@ def _measure_batch_effect(
         stats[mod] = {
             "before_r2": round(batch_variance_ratio(X_raw[mod], cohort.batch), 4),
             "after_r2": round(batch_variance_ratio(X_clean[mod], cohort.batch), 4),
+            "subtype_before_r2": round(batch_variance_ratio(X_raw[mod], cohort.subtype), 4),
+            "subtype_after_r2": round(batch_variance_ratio(X_clean[mod], cohort.subtype), 4),
         }
     return stats
+
+
+def _aggregate_patient_oof(
+    n_patients: int,
+    patient_indices: list[int],
+    preds_by_model: dict[str, list[float]],
+) -> dict[str, np.ndarray]:
+    """Average repeated-CV predictions per unique patient ID (prevents pseudo-replication)."""
+    idx = np.asarray(patient_indices, dtype=int)
+    counts = np.bincount(idx, minlength=n_patients).astype(float)
+    safe_counts = np.where(counts == 0, 1.0, counts)
+    out: dict[str, np.ndarray] = {}
+    for name, vals in preds_by_model.items():
+        sums = np.bincount(idx, weights=np.asarray(vals, dtype=float), minlength=n_patients)
+        out[name] = sums / safe_counts
+    return out
 
 
 def _run_classification_task(
@@ -377,7 +426,7 @@ def _run_classification_task(
     model_specs = {m.spec.name: m.spec for m in template_models}
 
     oof_preds: dict[str, list[float]] = {n: [] for n in model_names}
-    oof_targets: list[int] = []
+    oof_patient_indices: list[int] = []
     runtimes: dict[str, float] = {n: 0.0 for n in model_names}
     fold_weights: dict[str, list[dict[str, float]]] = {n: [] for n in model_names}
     fold_top_sets: dict[str, list[set[str]]] = {n: [] for n in model_names}
@@ -396,10 +445,9 @@ def _run_classification_task(
         X_va, C_va = prep.transform(va.modalities, va.clinical_features(), batch=va.batch)
         fnames = prep.feature_names
         total_features_seen = sum(len(v) for v in fnames.values())
-        oof_targets.extend(va.y.tolist())
+        oof_patient_indices.extend(va_idx.tolist())
 
-        models = build_classification_models(modalities, seed=cfg.seed + fold_idx)
-        for model in models:
+        for model in build_classification_models(modalities, seed=cfg.seed + fold_idx):
             t0 = time.perf_counter()
             model.fit(X_tr, C_tr, tr.y, fnames)
             probs = model.predict_proba(X_va, C_va)
@@ -409,12 +457,16 @@ def _run_classification_task(
             w = model.biomarker_weights()
             fold_weights[model.spec.name].append(w)
             top_feats = {
-                f for f, _ in sorted(w.items(), key=lambda kv: kv[1], reverse=True)[: cfg.benchmark.top_k_biomarkers]
+                f
+                for f, _ in sorted(w.items(), key=lambda kv: kv[1], reverse=True)[
+                    : cfg.benchmark.top_k_biomarkers
+                ]
             }
             fold_top_sets[model.spec.name].append(top_feats)
 
-    y_oof = np.asarray(oof_targets, dtype=int)
-    oof_arrays = {n: np.asarray(v, dtype=float) for n, v in oof_preds.items()}
+    # Deduplicate/average per unique patient so repeated CV never inflates DeLong or CIs.
+    y_oof = discovery.y
+    oof_arrays = _aggregate_patient_oof(discovery.n_samples, oof_patient_indices, oof_preds)
 
     # External validation: refit ONCE on full discovery cohort (zero retuning!).
     prep_full = MultiOmicsPreprocessor(
@@ -435,10 +487,10 @@ def _run_classification_task(
         ext_preds[model.spec.name] = model.predict_proba(X_ext, C_ext)
         full_models[model.spec.name] = model
 
-    # Compile leaderboard table with bootstrap 95% CIs and stability scores.
     rows = []
     for name in model_names:
         spec = model_specs[name]
+        is_clin = name.startswith("clinical")
         m_oof = classification_metrics(y_oof, oof_arrays[name])
         m_ext = classification_metrics(external.y, ext_preds[name])
         ci = paired_bootstrap_ci(
@@ -465,52 +517,58 @@ def _run_classification_task(
                 "ext_roc_auc": m_ext["roc_auc"],
                 "ext_pr_auc": m_ext["pr_auc"],
                 "ext_brier": m_ext["brier_score"],
-                "jaccard_stability": jaccard_stability(fold_top_sets[name]),
-                "kuncheva_stability": kuncheva_stability(fold_top_sets[name], max(total_features_seen, 2)),
-                "driver_recall": driver_gene_recall(union_top) if not name.startswith("clinical") else 0.0,
-                "driver_precision": driver_precision(union_top) if not name.startswith("clinical") else 0.0,
+                "jaccard_stability": np.nan if is_clin else jaccard_stability(fold_top_sets[name]),
+                "kuncheva_stability": (
+                    np.nan
+                    if is_clin
+                    else kuncheva_stability(fold_top_sets[name], max(total_features_seen, 2))
+                ),
+                "driver_recall": np.nan if is_clin else driver_gene_recall(union_top),
+                "driver_precision": np.nan if is_clin else driver_precision(union_top),
                 "runtime_sec": round(runtimes[name], 3),
             }
         )
     leaderboard = pd.DataFrame(rows).sort_values("oof_roc_auc", ascending=False).reset_index(drop=True)
 
-    # Pairwise DeLong + paired bootstrap comparisons against clinical baseline and best single omic.
-    ref_name = cfg.benchmark.reference_model
-    if ref_name not in oof_arrays:
-        ref_name = leaderboard.iloc[0]["model"]
+    # Paired DeLong tests against BOTH clinical baseline AND best single omic!
+    single_df = leaderboard[leaderboard["tier"] == 1]
+    best_single = str(single_df.iloc[0]["model"]) if not single_df.empty else "single_rna"
+    anchors = [a for a in dict.fromkeys(["clinical_logit", best_single]) if a in oof_arrays]
+
     comp_rows = []
-    for name in model_names:
-        if name == ref_name:
-            continue
-        dl = delong_roc_test(y_oof, oof_arrays[ref_name], oof_arrays[name])
-        comp_rows.append(
-            {
-                "model_a": ref_name,
-                "model_b": name,
-                "auc_a": dl["auc_a"],
-                "auc_b": dl["auc_b"],
-                "delta_auc": dl["diff"],
-                "delong_z": dl["z"],
-                "p_value": dl["p_value"],
-            }
-        )
+    for anchor in anchors:
+        for name in model_names:
+            if name == anchor:
+                continue
+            dl = delong_roc_test(y_oof, oof_arrays[name], oof_arrays[anchor])
+            comp_rows.append(
+                {
+                    "model": name,
+                    "vs_baseline": anchor,
+                    "auc_model": dl["auc_a"],
+                    "auc_baseline": dl["auc_b"],
+                    "delta_auc": dl["diff"],
+                    "delong_z": dl["z"],
+                    "p_value": dl["p_value"],
+                }
+            )
     comparisons = pd.DataFrame(comp_rows)
     if not comparisons.empty:
         comparisons["fdr_q"] = bh_fdr(comparisons["p_value"].to_numpy())
-        comparisons = comparisons.sort_values("p_value").reset_index(drop=True)
+        comparisons = comparisons.sort_values(["vs_baseline", "delta_auc"], ascending=[True, False]).reset_index(drop=True)
 
-    # Decision Curve Analysis for clinical baseline, best single omic, and reference multi-omic.
-    single_df = leaderboard[leaderboard["tier"] == 1]
-    best_single = str(single_df.iloc[0]["model"]) if not single_df.empty else "single_rna"
+    # Decision Curve Analysis for clinical, best single omic, combined, and joint models.
+    ref_name = cfg.benchmark.reference_model
+    if ref_name not in oof_arrays:
+        ref_name = str(leaderboard.iloc[0]["model"])
     dca_frames = []
-    for m_name in ["clinical_logit", best_single, ref_name, "multiblock_splsda", "late_stack"]:
+    for m_name in dict.fromkeys(["clinical_logit", best_single, ref_name, "multiblock_splsda", "late_stack", "combined_enet"]):
         if m_name in oof_arrays:
             df_d = decision_curve_analysis(y_oof, oof_arrays[m_name], cfg.benchmark.dca_thresholds)
             df_d["model"] = m_name
             dca_frames.append(df_d)
     dca_df = pd.concat(dca_frames, ignore_index=True) if dca_frames else pd.DataFrame()
 
-    # Consensus biomarker panel & pathway enrichment.
     consensus_df = consensus_biomarkers(fold_weights, top_k=cfg.benchmark.top_k_biomarkers)
     universe = [f for cols in prep_full.feature_names.values() for f in cols]
     top_genes = consensus_df["feature"].head(cfg.benchmark.top_k_biomarkers).tolist()
@@ -520,7 +578,9 @@ def _run_classification_task(
     # Stress test: missing-modality ablation on external validation cohort.
     ablation_rows = []
     if cfg.benchmark.run_stress_tests:
-        ablation_models = [m for m in ["early_enet", "late_stack", "multiblock_splsda", "joint_factor"] if m in full_models]
+        ablation_models = [
+            m for m in ["early_enet", "late_stack", "multiblock_splsda", "joint_factor", "combined_enet"] if m in full_models
+        ]
         for drop_mod in [None] + modalities:
             X_e, C_e = prep_full.transform(
                 external.modalities,
@@ -567,8 +627,7 @@ def _run_survival_task(
     model_specs = {m.spec.name: m.spec for m in template_models}
 
     oof_risks: dict[str, list[float]] = {n: [] for n in model_names}
-    oof_time: list[float] = []
-    oof_event: list[int] = []
+    oof_patient_indices: list[int] = []
     runtimes: dict[str, float] = {n: 0.0 for n in model_names}
     fold_weights: dict[str, list[dict[str, float]]] = {n: [] for n in model_names}
     fold_top_sets: dict[str, list[set[str]]] = {n: [] for n in model_names}
@@ -587,8 +646,7 @@ def _run_survival_task(
         X_va, C_va = prep.transform(va.modalities, va.clinical_features(), batch=va.batch)
         fnames = prep.feature_names
         total_features_seen = sum(len(v) for v in fnames.values())
-        oof_time.extend(va.time.tolist())
-        oof_event.extend(va.event.tolist())
+        oof_patient_indices.extend(va_idx.tolist())
 
         for model in build_survival_models(modalities, seed=cfg.seed + fold_idx):
             t0 = time.perf_counter()
@@ -600,15 +658,19 @@ def _run_survival_task(
             w = model.biomarker_weights()
             fold_weights[model.spec.name].append(w)
             top_feats = {
-                f for f, _ in sorted(w.items(), key=lambda kv: kv[1], reverse=True)[: cfg.benchmark.top_k_biomarkers]
+                f
+                for f, _ in sorted(w.items(), key=lambda kv: kv[1], reverse=True)[
+                    : cfg.benchmark.top_k_biomarkers
+                ]
             }
             fold_top_sets[model.spec.name].append(top_feats)
 
-    t_oof = np.asarray(oof_time, dtype=float)
-    e_oof = np.asarray(oof_event, dtype=int)
-    oof_arrays = {n: np.asarray(v, dtype=float) for n, v in oof_risks.items()}
+    t_oof = discovery.time
+    e_oof = discovery.event
+    oof_arrays = _aggregate_patient_oof(discovery.n_samples, oof_patient_indices, oof_risks)
 
-    # External validation (zero retuning!).
+    # External validation: refit ONCE on discovery and pass discovery baseline hazard &
+    # censoring distribution G(t) to survival_metrics() to prevent external IBS/AUC leakage!
     prep_full = MultiOmicsPreprocessor(
         top_k_per_omic=cfg.preprocessing.top_k_per_omic,
         scaler=cfg.preprocessing.scaler,
@@ -620,16 +682,36 @@ def _run_survival_task(
     X_ext, C_ext = prep_full.transform(
         external.modalities, external.clinical_features(), batch=external.batch
     )
+    disc_risks: dict[str, np.ndarray] = {}
     ext_risks: dict[str, np.ndarray] = {}
     for model in build_survival_models(modalities, seed=cfg.seed):
         model.fit(X_full, C_full, discovery.time, discovery.event, prep_full.feature_names)
+        disc_risks[model.spec.name] = model.predict_risk(X_full, C_full)
         ext_risks[model.spec.name] = model.predict_risk(X_ext, C_ext)
 
     rows = []
     for name in model_names:
         spec = model_specs[name]
-        m_oof = survival_metrics(t_oof, e_oof, oof_arrays[name], cfg.benchmark.survival_horizons_days)
-        m_ext = survival_metrics(external.time, external.event, ext_risks[name], cfg.benchmark.survival_horizons_days)
+        is_clin = name.startswith("clinical")
+        m_oof = survival_metrics(
+            t_oof,
+            e_oof,
+            oof_arrays[name],
+            cfg.benchmark.survival_horizons_days,
+            ref_time=t_oof,
+            ref_event=e_oof,
+            ref_risk=oof_arrays[name],
+        )
+        # Strict external evaluation using discovery baseline hazard and censoring KM!
+        m_ext = survival_metrics(
+            external.time,
+            external.event,
+            ext_risks[name],
+            cfg.benchmark.survival_horizons_days,
+            ref_time=discovery.time,
+            ref_event=discovery.event,
+            ref_risk=disc_risks[name],
+        )
         packed = np.column_stack([t_oof, e_oof])
         ci = paired_bootstrap_ci(
             lambda te, rk: harrell_c_index(te[:, 0], te[:, 1].astype(int), rk),
@@ -655,15 +737,18 @@ def _run_survival_task(
                 "ext_c_index": m_ext["c_index"],
                 "ext_ibs": m_ext["ibs"],
                 "ext_logrank_p": m_ext["logrank_p"],
-                "jaccard_stability": jaccard_stability(fold_top_sets[name]),
-                "kuncheva_stability": kuncheva_stability(fold_top_sets[name], max(total_features_seen, 2)),
-                "driver_recall": driver_gene_recall(union_top) if not name.startswith("clinical") else 0.0,
+                "jaccard_stability": np.nan if is_clin else jaccard_stability(fold_top_sets[name]),
+                "kuncheva_stability": (
+                    np.nan
+                    if is_clin
+                    else kuncheva_stability(fold_top_sets[name], max(total_features_seen, 2))
+                ),
+                "driver_recall": np.nan if is_clin else driver_gene_recall(union_top),
                 "runtime_sec": round(runtimes[name], 3),
             }
         )
     leaderboard = pd.DataFrame(rows).sort_values("oof_c_index", ascending=False).reset_index(drop=True)
 
-    # Paired bootstrap ΔC-index vs clinical baseline.
     packed = np.column_stack([t_oof, e_oof])
     comp_rows = []
     ref = "clinical_cox" if "clinical_cox" in oof_arrays else model_names[0]
@@ -724,6 +809,8 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict[str, Any]:
         d.mkdir(parents=True, exist_ok=True)
 
     discovery, external = _load_cohorts(cfg)
+    assert_disjoint_cohorts(discovery, external)
+
     qc = {
         "mode": cfg.mode,
         "seed": cfg.seed,
@@ -855,13 +942,20 @@ def fetch(config_path: str) -> None:
         save_dir=cfg.data.processed_dir,
     )
     click.echo(f"Saved {disc.n_samples} aligned patients.")
-    click.echo(f"Downloading external study '{cfg.data.external_study}'...")
-    ext = fetch_cbioportal_glioma(
-        study_id=cfg.data.external_study,
-        base_url=cfg.data.cbioportal_base,
-        save_dir=cfg.data.processed_dir,
-    )
-    click.echo(f"Saved {ext.n_samples} aligned patients.")
+    if cfg.data.external_study:
+        click.echo(f"Downloading external study '{cfg.data.external_study}'...")
+        ext = fetch_cbioportal_glioma(
+            study_id=cfg.data.external_study,
+            base_url=cfg.data.cbioportal_base,
+            save_dir=cfg.data.processed_dir,
+            exclude_patient_ids=set(disc.sample_ids),
+        )
+        click.echo(f"Saved {ext.n_samples} non-overlapping external patients.")
+    else:
+        click.echo(
+            "No external_study configured; `gliomabench run` will create a clean disjoint "
+            "75/25 stratified holdout split."
+        )
 
 
 if __name__ == "__main__":
@@ -1406,6 +1500,7 @@ def fetch_cbioportal_glioma(
     base_url: str = "https://www.cbioportal.org/api",
     genes: list[str] | None = None,
     save_dir: str | Path | None = None,
+    exclude_patient_ids: set[str] | None = None,
 ) -> GliomaCohort:
     """Download harmonized multi-omics glioma cohort from cBioPortal REST API."""
     target_genes = genes or GLIOMA_DRIVERS
@@ -1450,7 +1545,7 @@ def fetch_cbioportal_glioma(
 
     modalities: dict[str, pd.DataFrame] = {}
     rna_pid = _pick(("rna_seq", "mrna")) or _pick(("mrna",))
-    meth_pid = _pick(("methylation",))
+    meth_pid = _pick(("methylation", "hm450")) or _pick(("methylation",))
     cnv_pid = _pick(("gistic",)) or _pick(("cna",))
     mut_pid = _pick(("mutation",))
 
@@ -1471,7 +1566,9 @@ def fetch_cbioportal_glioma(
             base_url, mut_pid, sample_list_id, entrez_ids, gene_map, binary_mutation=True
         )
 
-    # Derive IDH1 mutation endpoint from mutation profile when clinical column is absent.
+    # Derive IDH1 mutation endpoint from mutation profile when clinical column is absent,
+    # and DROP IDH1/IDH2 from the mutation predictor matrix to prevent circular target leakage!
+    derived_from_mutation = False
     if "IDH_STATUS" in clinical_raw.columns:
         clin["idh_status"] = (
             clinical_raw["IDH_STATUS"]
@@ -1481,13 +1578,20 @@ def fetch_cbioportal_glioma(
         )
     elif "mutation" in modalities and "IDH1" in modalities["mutation"].columns:
         clin["idh_status"] = modalities["mutation"]["IDH1"].reindex(clin.index).fillna(0).astype(int)
+        drop_cols = [c for c in ("IDH1", "IDH2") if c in modalities["mutation"].columns]
+        modalities["mutation"] = modalities["mutation"].drop(columns=drop_cols)
+        derived_from_mutation = True
     else:
         raise ValueError(f"Could not determine IDH status for study '{study_id}'.")
 
     clin["subtype"] = np.where(clin["idh_status"] == 1, "IDH_mut", "IDH_wt")
     clin["batch"] = clinical_raw.get("TSS_CODE", pd.Series("TCGA", index=clin.index)).fillna("TCGA")
 
+    if exclude_patient_ids:
+        clin = clin[~clin.index.isin(exclude_patient_ids)]
+
     cohort = harmonize_cohort(name=study_id, clinical=clin, modalities=modalities)
+    cohort.metadata["derived_idh_from_mutation"] = derived_from_mutation
     if save_dir is not None:
         cohort.save(save_dir)
     return cohort
@@ -2058,8 +2162,14 @@ def time_dependent_auc(
     event: np.ndarray,
     risk: np.ndarray,
     horizon: float,
+    ref_time: np.ndarray | None = None,
+    ref_event: np.ndarray | None = None,
 ) -> float:
-    """Estimate cumulative/dynamic AUC at a fixed clinical time horizon."""
+    """Estimate IPCW-weighted cumulative/dynamic AUC at a fixed clinical horizon.
+
+    Weights cases (T <= h, event=1) by 1 / G(T_i) where G is the censoring
+    Kaplan-Meier estimator fit strictly on the reference (training) cohort.
+    """
     t = np.asarray(time, dtype=float)
     e = np.asarray(event, dtype=int)
     r = np.asarray(risk, dtype=float)
@@ -2067,9 +2177,17 @@ def time_dependent_auc(
     controls = t > horizon
     if cases.sum() < 2 or controls.sum() < 2:
         return float("nan")
+
+    t_ref = t if ref_time is None else np.asarray(ref_time, dtype=float)
+    e_ref = e if ref_event is None else np.asarray(ref_event, dtype=int)
+    km_c = _estimate_censoring_km(t_ref, e_ref)
+
+    case_weights = 1.0 / np.maximum(np.asarray(km_c.predict(t[cases]), dtype=float), 1e-3)
+    ctrl_weights = np.ones(int(controls.sum()), dtype=float)
     y_bin = np.concatenate([np.ones(int(cases.sum())), np.zeros(int(controls.sum()))])
     scores = np.concatenate([r[cases], r[controls]])
-    return float(roc_auc_score(y_bin, scores))
+    weights = np.concatenate([case_weights, ctrl_weights])
+    return float(roc_auc_score(y_bin, scores, sample_weight=weights))
 
 
 def logrank_risk_split(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> dict[str, float]:
@@ -2088,11 +2206,26 @@ def survival_metrics(
     event: np.ndarray,
     risk: np.ndarray,
     horizons: list[int] | None = None,
+    ref_time: np.ndarray | None = None,
+    ref_event: np.ndarray | None = None,
+    ref_risk: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute full survival discrimination, calibration, and stratification metrics."""
+    """Compute survival discrimination, IPCW calibration, and stratification metrics.
+
+    When evaluating an external validation cohort, pass ref_time/ref_event/ref_risk
+    from the discovery cohort so baseline hazard and censoring KM never leak.
+    """
     hz = horizons or [365, 1095, 1825]
     c_idx = harrell_c_index(time, event, risk)
-    ibs = integrated_brier_score(time, event, risk, horizons=[float(h) for h in hz])
+    ibs = integrated_brier_score(
+        time,
+        event,
+        risk,
+        horizons=[float(h) for h in hz],
+        ref_time=ref_time,
+        ref_event=ref_event,
+        ref_risk=ref_risk,
+    )
     lr = logrank_risk_split(time, event, risk)
     out: dict[str, Any] = {
         "c_index": c_idx,
@@ -2102,7 +2235,9 @@ def survival_metrics(
     }
     for h in hz:
         yr = round(h / 365.0)
-        out[f"auc_{yr}y"] = time_dependent_auc(time, event, risk, float(h))
+        out[f"auc_{yr}y"] = time_dependent_auc(
+            time, event, risk, float(h), ref_time=ref_time, ref_event=ref_event
+        )
     return out
 
 
@@ -2318,7 +2453,11 @@ def paired_bootstrap_ci(
     n_resamples: int = 500,
     seed: int = 42,
 ) -> dict[str, float]:
-    """Compute bootstrap 95% CI for a metric or paired difference (A - B)."""
+    """Compute bootstrap 95% CI for a metric or paired difference (A - B).
+
+    Degenerate resamples (e.g., single-class draws) are skipped instead of
+    replaced with the point estimate to avoid artificially narrowing CIs.
+    """
     rng = np.random.default_rng(seed)
     n = len(y_true)
     y = np.asarray(y_true)
@@ -2326,17 +2465,27 @@ def paired_bootstrap_ci(
     b = np.asarray(pred_b, dtype=float) if pred_b is not None else None
 
     point = float(metric_fn(y, a)) if b is None else float(metric_fn(y, a) - metric_fn(y, b))
-    samples = np.empty(n_resamples, dtype=float)
-    for r in range(n_resamples):
+    valid_samples: list[float] = []
+    max_attempts = int(n_resamples * 1.25) + 10
+    for _ in range(max_attempts):
+        if len(valid_samples) >= n_resamples:
+            break
         idx = rng.integers(0, n, size=n)
         try:
-            if b is None:
-                samples[r] = float(metric_fn(y[idx], a[idx]))
-            else:
-                samples[r] = float(metric_fn(y[idx], a[idx]) - metric_fn(y[idx], b[idx]))
+            val = (
+                float(metric_fn(y[idx], a[idx]))
+                if b is None
+                else float(metric_fn(y[idx], a[idx]) - metric_fn(y[idx], b[idx]))
+            )
+            if np.isfinite(val):
+                valid_samples.append(val)
         except ValueError:
-            samples[r] = point
+            continue
 
+    if len(valid_samples) < 10:
+        return {"estimate": point, "ci_low": float("nan"), "ci_high": float("nan"), "p_value": float("nan")}
+
+    samples = np.asarray(valid_samples, dtype=float)
     lo, hi = np.percentile(samples, [2.5, 97.5])
     if b is not None:
         # Two-sided bootstrap p-value testing H0: diff == 0.
@@ -2547,13 +2696,22 @@ class SurvivalModel(Protocol):
 ================================================
 FILE: src/gliomabench/models/classification.py
 ================================================
-"""Classification benchmark ladder: clinical, single-omic, fusion, joint stats, block-weighted."""
+"""Classification benchmark ladder with nested-CV calibration and clinical+multi-omics.
+
+Tiers:
+  0: Clinical baseline (L2 logistic on age, sex, grade, KPS)
+  1: Single-omic ElasticNet baselines (inner-CV C tuning)
+  2: Early ElasticNet, Early HistGB (real permutation importance), Late inner-CV Stacker
+  3: DIABLO-style sparse multiblock PLS-DA, MOFA+-style joint latent factors
+  4: Block-size-balanced ElasticNet & Clinical+Multi-Omics combined model
+"""
 
 from __future__ import annotations
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
 from sklearn.model_selection import StratifiedKFold
 
 from gliomabench.models.base import ModelSpec
@@ -2577,14 +2735,13 @@ def _soft_threshold(v: np.ndarray, sparsity_keep: int) -> np.ndarray:
     abs_v = np.abs(v)
     cutoff = float(np.partition(abs_v, -sparsity_keep)[-sparsity_keep])
     out = np.sign(v) * np.maximum(abs_v - cutoff * 0.5, 0.0)
-    # Guarantee exactly top-k sparsity support.
     mask = np.zeros(len(v), dtype=bool)
     mask[np.argsort(abs_v)[::-1][:sparsity_keep]] = True
     out[~mask] = 0.0
     return out
 
 
-def _make_logit(c: float = 0.2, seed: int = 42, l1_ratio: float | None = None) -> LogisticRegression:
+def _make_logit(c: float = 0.25, seed: int = 42, l1_ratio: float | None = None) -> LogisticRegression:
     """Construct a modern scikit-learn compatible regularized LogisticRegression."""
     if l1_ratio is not None:
         return LogisticRegression(
@@ -2597,6 +2754,41 @@ def _make_logit(c: float = 0.2, seed: int = 42, l1_ratio: float | None = None) -
     return LogisticRegression(C=c, solver="lbfgs", max_iter=1000, random_state=seed)
 
 
+def _make_cv_logit(
+    cs: tuple[float, ...] = (0.03, 0.1, 0.3, 1.0, 3.0, 10.0),
+    seed: int = 42,
+    l1_ratio: float | None = None,
+    cv: int = 3,
+) -> LogisticRegressionCV:
+    """Inner-CV tuned LogisticRegressionCV for well-calibrated probabilities (slope ~ 1)."""
+    if l1_ratio is not None:
+        return LogisticRegressionCV(
+            Cs=list(cs),
+            cv=cv,
+            scoring="neg_log_loss",
+            solver="saga",
+            l1_ratios=(l1_ratio,),
+            max_iter=1200,
+            random_state=seed,
+            use_legacy_attributes=False,
+        )
+    return LogisticRegressionCV(
+        Cs=list(cs),
+        cv=cv,
+        scoring="neg_log_loss",
+        solver="lbfgs",
+        l1_ratios=(0.0,),
+        max_iter=1000,
+        random_state=seed,
+        use_legacy_attributes=False,
+    )
+
+
+def _extract_coef_1d(clf) -> np.ndarray:
+    coef = np.asarray(clf.coef_, dtype=float)
+    return coef.reshape(-1)
+
+
 class ClinicalLogitModel:
     """Tier 0 baseline using only clinical covariates (age, sex, grade, KPS)."""
 
@@ -2605,15 +2797,15 @@ class ClinicalLogitModel:
             name="clinical_logit",
             tier=0,
             family="clinical_baseline",
-            description="L2 Logistic Regression on clinical covariates only",
+            description="Nested-CV L2 Logistic Regression on clinical covariates only",
         )
-        self.clf = _make_logit(c=0.5, seed=seed)
+        self.clf = _make_cv_logit(seed=seed)
         self.weights_: dict[str, float] = {}
 
     def fit(self, mods, clinical, y, feature_names):
         self.clf.fit(clinical, y)
         self.weights_ = {
-            f"clinical__var_{i}": float(abs(w)) for i, w in enumerate(self.clf.coef_[0])
+            f"clinical__var_{i}": float(abs(w)) for i, w in enumerate(_extract_coef_1d(self.clf))
         }
         return self
 
@@ -2625,25 +2817,25 @@ class ClinicalLogitModel:
 
 
 class SingleOmicElasticNet:
-    """Tier 1 baseline fitting ElasticNet Logistic Regression on a single modality."""
+    """Tier 1 baseline fitting inner-CV tuned ElasticNet on a single modality."""
 
-    def __init__(self, modality: str, seed: int = 42, c: float = 0.25) -> None:
+    def __init__(self, modality: str, seed: int = 42) -> None:
         self.modality = modality
         self.spec = ModelSpec(
             name=f"single_{modality}",
             tier=1,
             family="single_omic",
-            description=f"ElasticNet Logistic Regression on {modality} only",
+            description=f"Inner-CV ElasticNet Logistic Regression on {modality} only",
             modality=modality,
         )
-        self.clf = _make_logit(c=c, seed=seed, l1_ratio=0.5)
+        self.clf = _make_cv_logit(cs=(0.02, 0.06, 0.2, 0.6, 2.0), seed=seed, l1_ratio=0.5)
         self.weights_: dict[str, float] = {}
 
     def fit(self, mods, clinical, y, feature_names):
         X = mods[self.modality]
         self.clf.fit(X, y)
         names = feature_names[self.modality]
-        self.weights_ = {n: float(abs(w)) for n, w in zip(names, self.clf.coef_[0])}
+        self.weights_ = {n: float(abs(w)) for n, w in zip(names, _extract_coef_1d(self.clf))}
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
@@ -2654,16 +2846,16 @@ class SingleOmicElasticNet:
 
 
 class EarlyFusionElasticNet:
-    """Tier 2 early fusion: concatenate all omics modalities into ElasticNet."""
+    """Tier 2 early fusion: concatenated multi-omics with inner-CV ElasticNet."""
 
-    def __init__(self, seed: int = 42, c: float = 0.15) -> None:
+    def __init__(self, seed: int = 42) -> None:
         self.spec = ModelSpec(
             name="early_enet",
             tier=2,
             family="early_fusion",
-            description="Concatenated multi-omics ElasticNet Logistic Regression",
+            description="Concatenated multi-omics inner-CV ElasticNet Logistic Regression",
         )
-        self.clf = _make_logit(c=c, seed=seed, l1_ratio=0.5)
+        self.clf = _make_cv_logit(cs=(0.02, 0.06, 0.2, 0.6, 2.0), seed=seed, l1_ratio=0.5)
         self.order_: list[str] = []
         self.weights_: dict[str, float] = {}
 
@@ -2672,7 +2864,7 @@ class EarlyFusionElasticNet:
         X, _ = _concat_blocks(mods, self.order_)
         self.clf.fit(X, y)
         names = _flatten_names(feature_names, self.order_)
-        self.weights_ = {n: float(abs(w)) for n, w in zip(names, self.clf.coef_[0])}
+        self.weights_ = {n: float(abs(w)) for n, w in zip(names, _extract_coef_1d(self.clf))}
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
@@ -2684,15 +2876,16 @@ class EarlyFusionElasticNet:
 
 
 class EarlyFusionHistGB:
-    """Tier 2 nonlinear tree baseline on concatenated multi-omics."""
+    """Tier 2 nonlinear tree baseline with true model-based permutation importance."""
 
     def __init__(self, seed: int = 42) -> None:
         self.spec = ModelSpec(
             name="early_histgb",
             tier=2,
             family="tree_ensemble",
-            description="Histogram Gradient Boosting on concatenated multi-omics",
+            description="Histogram Gradient Boosting with permutation feature importance",
         )
+        self.seed = seed
         self.clf = HistGradientBoostingClassifier(
             max_depth=4,
             max_iter=120,
@@ -2708,12 +2901,19 @@ class EarlyFusionHistGB:
         self.order_ = sorted(mods.keys())
         X, _ = _concat_blocks(mods, self.order_)
         self.clf.fit(X, y)
-        # Fast correlation-proxy ranking weighted by tree model fit for stability reporting.
         names = _flatten_names(feature_names, self.order_)
-        yc = y - y.mean()
-        denom = np.sqrt(np.sum(yc**2) * np.sum((X - X.mean(axis=0)) ** 2, axis=0)) + 1e-12
-        corr = np.abs(np.dot(yc, X - X.mean(axis=0)) / denom)
-        self.weights_ = {n: float(c) for n, c in zip(names, corr)}
+        # Real model-specific permutation importance (no marginal correlation proxy!).
+        perm = permutation_importance(
+            self.clf,
+            X,
+            y,
+            scoring="roc_auc",
+            n_repeats=3,
+            random_state=self.seed,
+        )
+        self.weights_ = {
+            n: float(max(val, 0.0)) for n, val in zip(names, perm.importances_mean)
+        }
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
@@ -2732,11 +2932,11 @@ class LateFusionStacker:
             name="late_stack",
             tier=2,
             family="late_fusion",
-            description="Per-modality ElasticNet stacker trained via inner CV OOF logits",
+            description="Per-modality inner-CV ElasticNet stacker trained on OOF logits",
         )
         self.seed = seed
-        self.heads_: dict[str, LogisticRegression] = {}
-        self.meta_: LogisticRegression | None = None
+        self.heads_: dict[str, LogisticRegressionCV] = {}
+        self.meta_: LogisticRegressionCV | None = None
         self.order_: list[str] = []
         self.weights_: dict[str, float] = {}
 
@@ -2756,19 +2956,18 @@ class LateFusionStacker:
                 inner_clf = _make_logit(c=0.25, seed=self.seed)
                 inner_clf.fit(X[tr], y[tr])
                 oof_meta[va, j] = self._to_logit(inner_clf.predict_proba(X[va])[:, 1])
-            full_clf = _make_logit(c=0.25, seed=self.seed, l1_ratio=0.5)
+            full_clf = _make_cv_logit(cs=(0.02, 0.06, 0.2, 0.6, 2.0), seed=self.seed, l1_ratio=0.5)
             full_clf.fit(X, y)
             self.heads_[mod] = full_clf
 
-        self.meta_ = _make_logit(c=0.5, seed=self.seed)
+        self.meta_ = _make_cv_logit(cs=(0.05, 0.2, 0.5, 1.5, 5.0), seed=self.seed)
         self.meta_.fit(oof_meta, y)
 
-        # Combine per-omic feature magnitudes weighted by learned meta-coefficient.
-        meta_w = np.abs(self.meta_.coef_[0])
+        meta_w = np.abs(_extract_coef_1d(self.meta_))
         meta_w = meta_w / (meta_w.sum() + 1e-12)
         self.weights_ = {}
         for j, mod in enumerate(self.order_):
-            coef = np.abs(self.heads_[mod].coef_[0]) * meta_w[j]
+            coef = np.abs(_extract_coef_1d(self.heads_[mod])) * meta_w[j]
             for name, val in zip(feature_names[mod], coef):
                 self.weights_[name] = float(val)
         return self
@@ -2785,12 +2984,7 @@ class LateFusionStacker:
 
 
 class MultiblockSPLSDA:
-    """Tier 3 DIABLO-inspired native Python sparse multiblock PLS-DA.
-
-    Learns sparse latent components per modality maximizing BOTH cross-omic
-    block correlation and covariance with class outcome y, then fits a compact
-    regularized logistic classifier on the joint block scores.
-    """
+    """Tier 3 DIABLO-inspired native Python sparse multiblock PLS-DA with exact deflation."""
 
     def __init__(
         self,
@@ -2812,40 +3006,37 @@ class MultiblockSPLSDA:
         self.order_: list[str] = []
         self.loadings_: dict[str, np.ndarray] = {}
         self.p_loads_: dict[str, np.ndarray] = {}
-        self.head_: LogisticRegression | None = None
+        self.t_mean_: np.ndarray | None = None
+        self.t_std_: np.ndarray | None = None
+        self.head_: LogisticRegressionCV | None = None
         self.weights_: dict[str, float] = {}
 
     def fit(self, mods, clinical, y, feature_names):
         self.order_ = sorted(mods.keys())
         residuals = {m: mods[m].astype(float).copy() for m in self.order_}
         y_vec = y.astype(float) - float(np.mean(y))
-        y_std = float(np.std(y_vec)) + 1e-12
-        y_res = y_vec / y_std
+        y_res = y_vec / (float(np.std(y_vec)) + 1e-12)
 
         self.loadings_ = {m: np.zeros((mods[m].shape[1], self.n_components)) for m in self.order_}
         self.p_loads_ = {m: np.zeros((mods[m].shape[1], self.n_components)) for m in self.order_}
         all_scores: list[np.ndarray] = []
 
         for k in range(self.n_components):
-            # Initialize sparse loading vector for each modality via covariance with y.
             w_dict: dict[str, np.ndarray] = {}
             t_dict: dict[str, np.ndarray] = {}
             for m in self.order_:
                 X = residuals[m]
-                p_m = X.shape[1]
-                keep_k = max(5, int(round(p_m * self.keep_fraction)))
-                w = X.T @ y_res / len(y_res)
-                w = _soft_threshold(w, keep_k)
+                keep_k = max(5, int(round(X.shape[1] * self.keep_fraction)))
+                w = _soft_threshold(X.T @ y_res / len(y_res), keep_k)
                 w = w / (np.linalg.norm(w) + 1e-12)
                 w_dict[m] = w
-                t_dict[m] = X @ w
+                t = X @ w
+                t_dict[m] = (t - t.mean()) / (np.std(t) + 1e-12)
 
-            # Alternating cross-block correlation + outcome covariance updates.
             for _ in range(8):
                 for m in self.order_:
                     X = residuals[m]
-                    p_m = X.shape[1]
-                    keep_k = max(5, int(round(p_m * self.keep_fraction)))
+                    keep_k = max(5, int(round(X.shape[1] * self.keep_fraction)))
                     other_sum = sum(t_dict[o] for o in self.order_ if o != m)
                     if len(self.order_) > 1:
                         target = (1.0 - self.design_weight) * y_res + self.design_weight * (
@@ -2853,14 +3044,12 @@ class MultiblockSPLSDA:
                         )
                     else:
                         target = y_res
-                    w = X.T @ target / len(target)
-                    w = _soft_threshold(w, keep_k)
+                    w = _soft_threshold(X.T @ target / len(target), keep_k)
                     w = w / (np.linalg.norm(w) + 1e-12)
                     w_dict[m] = w
                     t = X @ w
-                    t_dict[m] = t / (np.std(t) + 1e-12)
+                    t_dict[m] = (t - t.mean()) / (np.std(t) + 1e-12)
 
-            # Store loadings, collect component scores, and deflate each block.
             for m in self.order_:
                 self.loadings_[m][:, k] = w_dict[m]
                 t = residuals[m] @ w_dict[m]
@@ -2870,11 +3059,15 @@ class MultiblockSPLSDA:
                 self.p_loads_[m][:, k] = p_load
                 residuals[m] = residuals[m] - np.outer(t, p_load)
 
-            mean_t = np.mean([residuals_s for residuals_s in t_dict.values()], axis=0)
+            mean_t = np.mean(list(t_dict.values()), axis=0)
             y_res = y_res - mean_t * (float(mean_t @ y_res) / (float(mean_t @ mean_t) + 1e-12))
 
-        Z = np.column_stack(all_scores)
-        self.head_ = _make_logit(c=0.4, seed=self.seed)
+        Z_raw = np.column_stack(all_scores)
+        self.t_mean_ = Z_raw.mean(axis=0)
+        self.t_std_ = np.where(Z_raw.std(axis=0) < 1e-8, 1.0, Z_raw.std(axis=0))
+        Z = (Z_raw - self.t_mean_) / self.t_std_
+
+        self.head_ = _make_cv_logit(cs=(0.05, 0.2, 0.5, 1.5, 5.0), seed=self.seed)
         self.head_.fit(Z, y)
 
         self.weights_ = {}
@@ -2885,6 +3078,7 @@ class MultiblockSPLSDA:
         return self
 
     def _transform(self, mods: dict[str, np.ndarray]) -> np.ndarray:
+        assert self.t_mean_ is not None and self.t_std_ is not None
         residuals = {m: mods[m].astype(float).copy() for m in self.order_}
         scores: list[np.ndarray] = []
         for k in range(self.n_components):
@@ -2894,7 +3088,8 @@ class MultiblockSPLSDA:
                 t = residuals[m] @ w
                 scores.append(t)
                 residuals[m] = residuals[m] - np.outer(t, p_load)
-        return np.column_stack(scores)
+        Z_raw = np.column_stack(scores)
+        return (Z_raw - self.t_mean_) / self.t_std_
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
         assert self.head_ is not None
@@ -2905,21 +3100,23 @@ class MultiblockSPLSDA:
 
 
 class JointFactorLogit:
-    """Tier 3 MOFA+-inspired joint latent factor model across balanced omics blocks."""
+    """Tier 3 MOFA+-inspired balanced joint latent factor model with inner-CV head."""
 
     def __init__(self, n_factors: int = 12, seed: int = 42) -> None:
         self.spec = ModelSpec(
             name="joint_factor",
             tier=3,
             family="joint_stats",
-            description="Balanced multi-omics joint latent factors (MOFA+-style) + Logistic head",
+            description="Balanced multi-omics joint latent factors (MOFA+-style) + inner-CV head",
         )
         self.n_factors = n_factors
         self.seed = seed
         self.order_: list[str] = []
         self.block_scales_: dict[str, float] = {}
         self.components_: np.ndarray | None = None
-        self.head_: LogisticRegression | None = None
+        self.z_mean_: np.ndarray | None = None
+        self.z_std_: np.ndarray | None = None
+        self.head_: LogisticRegressionCV | None = None
         self.weights_: dict[str, float] = {}
 
     def _balance_concat(self, mods: dict[str, np.ndarray]) -> np.ndarray:
@@ -2927,7 +3124,6 @@ class JointFactorLogit:
 
     def fit(self, mods, clinical, y, feature_names):
         self.order_ = sorted(mods.keys())
-        # Normalize each block by Frobenius norm / sqrt(n) so large blocks never dominate.
         self.block_scales_ = {
             m: float(np.sqrt(np.mean(mods[m] ** 2) * mods[m].shape[1]) + 1e-8)
             for m in self.order_
@@ -2935,21 +3131,28 @@ class JointFactorLogit:
         X_bal = self._balance_concat(mods)
         k = min(self.n_factors, X_bal.shape[0] - 1, X_bal.shape[1])
         _, _, vt = np.linalg.svd(X_bal, full_matrices=False)
-        self.components_ = vt[:k].T  # (sum p_m, k)
-        Z = X_bal @ self.components_
+        self.components_ = vt[:k].T
+        Z_raw = X_bal @ self.components_
+        self.z_mean_ = Z_raw.mean(axis=0)
+        self.z_std_ = np.where(Z_raw.std(axis=0) < 1e-8, 1.0, Z_raw.std(axis=0))
+        Z = (Z_raw - self.z_mean_) / self.z_std_
 
-        self.head_ = _make_logit(c=4.0, seed=self.seed)
+        self.head_ = _make_cv_logit(cs=(0.05, 0.2, 0.6, 2.0, 6.0), seed=self.seed)
         self.head_.fit(Z, y)
 
-        # Back-project linear factor head weights into gene-space biomarker scores.
-        gene_coef = np.abs(self.components_ @ self.head_.coef_[0])
+        gene_coef = np.abs(self.components_ @ (_extract_coef_1d(self.head_) / self.z_std_))
         names = _flatten_names(feature_names, self.order_)
         self.weights_ = {n: float(w) for n, w in zip(names, gene_coef)}
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
-        assert self.components_ is not None and self.head_ is not None
-        Z = self._balance_concat(mods) @ self.components_
+        assert (
+            self.components_ is not None
+            and self.head_ is not None
+            and self.z_mean_ is not None
+            and self.z_std_ is not None
+        )
+        Z = (self._balance_concat(mods) @ self.components_ - self.z_mean_) / self.z_std_
         return self.head_.predict_proba(Z)[:, 1]
 
     def biomarker_weights(self) -> dict[str, float]:
@@ -2957,16 +3160,16 @@ class JointFactorLogit:
 
 
 class BlockWeightedElasticNet:
-    """Tier 4 modality-aware ElasticNet scaling each block by 1 / sqrt(p_m)."""
+    """Tier 4 modality-aware ElasticNet scaling each block by 1 / sqrt(p_m) + inner-CV C."""
 
-    def __init__(self, seed: int = 42, c: float = 3.5) -> None:
+    def __init__(self, seed: int = 42) -> None:
         self.spec = ModelSpec(
             name="block_weighted_enet",
             tier=4,
             family="modality_aware",
-            description="Block-size-balanced multi-omics ElasticNet (1/sqrt(p_m) weighting)",
+            description="Block-size-balanced multi-omics inner-CV ElasticNet (1/sqrt(p_m))",
         )
-        self.clf = _make_logit(c=c, seed=seed, l1_ratio=0.5)
+        self.clf = _make_cv_logit(cs=(0.3, 1.0, 3.0, 10.0, 30.0), seed=seed, l1_ratio=0.5)
         self.order_: list[str] = []
         self.scales_: dict[str, float] = {}
         self.weights_: dict[str, float] = {}
@@ -2980,11 +3183,51 @@ class BlockWeightedElasticNet:
         X = self._transform(mods)
         self.clf.fit(X, y)
         names = _flatten_names(feature_names, self.order_)
-        self.weights_ = {n: float(abs(w)) for n, w in zip(names, self.clf.coef_[0])}
+        self.weights_ = {n: float(abs(w)) for n, w in zip(names, _extract_coef_1d(self.clf))}
         return self
 
     def predict_proba(self, mods, clinical) -> np.ndarray:
         return self.clf.predict_proba(self._transform(mods))[:, 1]
+
+    def biomarker_weights(self) -> dict[str, float]:
+        return dict(self.weights_)
+
+
+class ClinicalPlusMultiOmicsModel:
+    """Tier 4 incremental model: standard-of-care clinical covariates + balanced multi-omics."""
+
+    def __init__(self, seed: int = 42) -> None:
+        self.spec = ModelSpec(
+            name="combined_enet",
+            tier=4,
+            family="clinical_plus_omics",
+            description="Clinical covariates + block-balanced multi-omics (inner-CV ElasticNet)",
+        )
+        self.clf = _make_cv_logit(cs=(0.3, 1.0, 3.0, 10.0, 30.0), seed=seed, l1_ratio=0.5)
+        self.order_: list[str] = []
+        self.scales_: dict[str, float] = {}
+        self.clin_scale_: float = 1.0
+        self.weights_: dict[str, float] = {}
+
+    def _transform(self, mods: dict[str, np.ndarray], clinical: np.ndarray) -> np.ndarray:
+        blocks = [clinical / self.clin_scale_] if clinical.shape[1] > 0 else []
+        blocks.extend(mods[m] / self.scales_[m] for m in self.order_)
+        return np.hstack(blocks)
+
+    def fit(self, mods, clinical, y, feature_names):
+        self.order_ = sorted(mods.keys())
+        self.scales_ = {m: float(np.sqrt(max(mods[m].shape[1], 1))) for m in self.order_}
+        self.clin_scale_ = float(np.sqrt(max(clinical.shape[1], 1)))
+        X = self._transform(mods, clinical)
+        self.clf.fit(X, y)
+        coef = _extract_coef_1d(self.clf)
+        omic_coef = coef[clinical.shape[1] :]
+        names = _flatten_names(feature_names, self.order_)
+        self.weights_ = {n: float(abs(w)) for n, w in zip(names, omic_coef)}
+        return self
+
+    def predict_proba(self, mods, clinical) -> np.ndarray:
+        return self.clf.predict_proba(self._transform(mods, clinical))[:, 1]
 
     def biomarker_weights(self) -> dict[str, float]:
         return dict(self.weights_)
@@ -3003,6 +3246,7 @@ def build_classification_models(modalities: list[str], seed: int = 42) -> list:
             MultiblockSPLSDA(seed=seed),
             JointFactorLogit(seed=seed),
             BlockWeightedElasticNet(seed=seed),
+            ClinicalPlusMultiOmicsModel(seed=seed),
         ]
     )
     return models
@@ -3309,6 +3553,64 @@ class BlockWeightedCoxModel:
         return dict(self.weights_)
 
 
+class ClinicalPlusMultiOmicsCox:
+    """Tier 4 incremental survival model: clinical covariates + inner-CV stacked omics risk."""
+
+    def __init__(self, l2_penalty: float = 280.0, seed: int = 42) -> None:
+        self.l2_penalty = l2_penalty
+        self.seed = seed
+        self.spec = ModelSpec(
+            name="combined_cox",
+            tier=4,
+            family="clinical_plus_omics",
+            description="Clinical covariates + per-modality Ridge Cox PH risk (incremental model)",
+        )
+        self.order_: list[str] = []
+        self.betas_: dict[str, np.ndarray] = {}
+        self.meta_beta_: np.ndarray | None = None
+        self.meta_mean_: np.ndarray | None = None
+        self.meta_std_: np.ndarray | None = None
+        self.weights_: dict[str, float] = {}
+
+    def fit(self, mods, clinical, time, event, feature_names):
+        self.order_ = sorted(mods.keys())
+        n = len(time)
+        n_clin = clinical.shape[1]
+        oof_risk = np.zeros((n, len(self.order_)), dtype=float)
+        skf = StratifiedKFold(n_splits=4, shuffle=True, random_state=self.seed)
+
+        for j, m in enumerate(self.order_):
+            X = mods[m]
+            for tr, va in skf.split(X, event):
+                b = _fit_ridge_cox(X[tr], time[tr], event[tr], l2_penalty=self.l2_penalty)
+                oof_risk[va, j] = X[va] @ b
+            self.betas_[m] = _fit_ridge_cox(X, time, event, l2_penalty=self.l2_penalty)
+
+        meta_raw = np.hstack([clinical, oof_risk]) if n_clin > 0 else oof_risk
+        self.meta_mean_ = meta_raw.mean(axis=0)
+        self.meta_std_ = np.where(meta_raw.std(axis=0) < 1e-8, 1.0, meta_raw.std(axis=0))
+        meta_std = (meta_raw - self.meta_mean_) / self.meta_std_
+        self.meta_beta_ = _fit_ridge_cox(meta_std, time, event, l2_penalty=3.0)
+
+        omic_meta_w = np.abs(self.meta_beta_[n_clin:])
+        omic_meta_w = omic_meta_w / (omic_meta_w.sum() + 1e-12)
+        self.weights_ = {}
+        for j, m in enumerate(self.order_):
+            for name, val in zip(feature_names[m], np.abs(self.betas_[m]) * omic_meta_w[j]):
+                self.weights_[name] = float(val)
+        return self
+
+    def predict_risk(self, mods, clinical) -> np.ndarray:
+        assert self.meta_beta_ is not None and self.meta_mean_ is not None and self.meta_std_ is not None
+        omic_raw = np.column_stack([mods[m] @ self.betas_[m] for m in self.order_])
+        meta_raw = np.hstack([clinical, omic_raw]) if clinical.shape[1] > 0 else omic_raw
+        scaled = (meta_raw - self.meta_mean_) / self.meta_std_
+        return np.asarray(scaled @ self.meta_beta_, dtype=float)
+
+    def biomarker_weights(self) -> dict[str, float]:
+        return dict(self.weights_)
+
+
 def build_survival_models(modalities: list[str], seed: int = 42) -> list:
     """Instantiate the full tiered glioma overall-survival benchmark ladder."""
     models: list = [ClinicalCoxModel()]
@@ -3320,6 +3622,7 @@ def build_survival_models(modalities: list[str], seed: int = 42) -> list:
             LateFusionCoxStacker(seed=seed),
             JointFactorCoxModel(),
             BlockWeightedCoxModel(),
+            ClinicalPlusMultiOmicsCox(seed=seed),
         ]
     )
     return models
@@ -3981,20 +4284,35 @@ def write_benchmark_report(
     """Write a complete Markdown benchmark report including TRIPOD+AI checklist."""
     disc = qc["discovery"]
     ext = qc["external"]
+    mode_banner = (
+        "> **NOTE — Synthetic Benchmark Demo:** Results below were generated from the biologically "
+        "grounded synthetic glioma simulator (`tcga_glioma` -> `cgga_validation`) with injected batch "
+        "shifts, missingness, and platform shift. Run `gliomabench fetch --config configs/real_tcga.yaml` "
+        "for real public TCGA-LGG/GBM data."
+        if cfg.mode == "synthetic"
+        else "> **Real Public Cohort Run:** Results below were generated from live downloaded TCGA glioma data."
+    )
     lines: list[str] = [
         "# gliomabench Statistical Benchmark Report",
+        "",
+        mode_banner,
         "",
         f"- **Data mode:** `{cfg.mode}` | **Seed:** `{cfg.seed}` | **CV:** `{cfg.cv.n_splits}x{cfg.cv.n_repeats}` stratified by `{cfg.cv.stratify_col}` + event",
         f"- **Discovery cohort (`{disc['cohort']}`):** n={disc['n_patients']} patients, IDH-mut={disc['idh_mutant_count']} ({disc['idh_mutant_fraction']:.1%}), OS events={disc['os_events']} (censoring={disc['censoring_rate']:.1%})",
         f"- **External cohort (`{ext['cohort']}`):** n={ext['n_patients']} patients, IDH-mut={ext['idh_mutant_count']} ({ext['idh_mutant_fraction']:.1%}), OS events={ext['os_events']} (censoring={ext['censoring_rate']:.1%})",
         "",
-        "## 1. Batch-Effect Diagnostics (Top-3 PC R²)",
+        "## 1. Batch-Effect & Biology Preservation Diagnostics (Top-3 PC R²)",
         "",
-        "| Modality | Before EB Adjustment | After Train-Only EB Adjustment |",
-        "| --- | --- | --- |",
+        "_In-sample residual batch R² measures technical variance removed; subtype R² checks that biological signal is preserved._",
+        "",
+        "| Modality | Batch R² (Before) | Batch R² (After EB) | Subtype R² (Before) | Subtype R² (After EB) |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for mod, st in qc["batch_effect_r2"].items():
-        lines.append(f"| `{mod}` | {st['before_r2']:.4f} | {st['after_r2']:.4f} |")
+        lines.append(
+            f"| `{mod}` | {st['before_r2']:.4f} | {st['after_r2']:.4f} | "
+            f"{st.get('subtype_before_r2', 0.0):.4f} | {st.get('subtype_after_r2', 0.0):.4f} |"
+        )
 
     if cls_res is not None:
         lines.extend(
@@ -4011,6 +4329,7 @@ def write_benchmark_report(
                             "oof_auc_ci_low",
                             "oof_auc_ci_high",
                             "oof_brier",
+                            "oof_cal_slope",
                             "ext_roc_auc",
                             "kuncheva_stability",
                             "driver_recall",
@@ -4018,11 +4337,13 @@ def write_benchmark_report(
                     ]
                 ),
                 "",
-                f"### Paired DeLong Tests vs `{cls_res['reference_model']}` (BH-FDR Adjusted)",
+                "### Paired DeLong Tests vs Clinical Baseline & Best Single Omic (BH-FDR Adjusted)",
                 "",
                 _df_to_md(cls_res["comparisons"]),
                 "",
                 "### Top 15 Consensus Biomarkers (IDH Classification)",
+                "",
+                "_Descriptive rank aggregation across multi-omic CV models; univariate FDR screens are saved separately as exploratory reference tables._",
                 "",
                 _df_to_md(cls_res["consensus"].head(15)),
                 "",
@@ -4091,6 +4412,66 @@ def write_benchmark_report(
 
     report_path.write_text("\n".join(lines), encoding="utf-8")
     return report_path
+
+
+
+================================================
+FILE: tests/test_audit_fixes.py
+================================================
+"""Regression tests guarding every bug found in the Harvard/Biocon audit."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from gliomabench.benchmark import _aggregate_patient_oof, assert_disjoint_cohorts
+from gliomabench.data.synthetic import make_synthetic_pair
+from gliomabench.evaluation.metrics import time_dependent_auc
+from gliomabench.evaluation.stat_tests import paired_bootstrap_ci
+
+
+def test_disjoint_cohorts_guard_rejects_overlap():
+    disc, _ = make_synthetic_pair(n_discovery=60, n_external=30, seed=1)
+    with pytest.raises(ValueError, match="External validation leakage"):
+        assert_disjoint_cohorts(disc, disc.subset([0, 1, 2]))
+
+
+def test_repeated_cv_oof_aggregation_prevents_pseudo_replication():
+    # Patient 0 predicted 0.2 and 0.8 -> average 0.5; patient 1 predicted 0.9 and 0.7 -> 0.8.
+    agg = _aggregate_patient_oof(
+        n_patients=3,
+        patient_indices=[0, 1, 2, 0, 1, 2],
+        preds_by_model={"m": [0.2, 0.9, 0.1, 0.8, 0.7, 0.3]},
+    )
+    np.testing.assert_allclose(agg["m"], [0.5, 0.8, 0.2])
+
+
+def test_bootstrap_skips_degenerate_resamples_instead_of_point_fill():
+    y = np.array([0] * 48 + [1] * 2)
+    p = np.linspace(0.0, 1.0, 50)
+    calls = {"n": 0}
+
+    def flaky_metric(yt: np.ndarray, yp: np.ndarray) -> float:
+        calls["n"] += 1
+        if len(np.unique(yt)) < 2:
+            raise ValueError("single class")
+        return float(np.mean(yp[yt == 1]) - np.mean(yp[yt == 0]))
+
+    res = paired_bootstrap_ci(flaky_metric, y, p, n_resamples=60, seed=0)
+    assert np.isfinite(res["ci_low"]) and np.isfinite(res["ci_high"])
+    assert res["ci_low"] <= res["estimate"] <= res["ci_high"]
+
+
+def test_ipcw_time_dependent_auc_accepts_reference_censoring():
+    rng = np.random.default_rng(7)
+    t_tr = rng.exponential(500.0, size=150) + 10.0
+    e_tr = rng.integers(0, 2, size=150)
+    t_ev = rng.exponential(500.0, size=100) + 10.0
+    e_ev = rng.integers(0, 2, size=100)
+    r_ev = -0.002 * t_ev + rng.normal(0, 0.3, size=100)
+    auc = time_dependent_auc(t_ev, e_ev, r_ev, horizon=400.0, ref_time=t_tr, ref_event=e_tr)
+    assert 0.55 < auc <= 1.0
 
 
 

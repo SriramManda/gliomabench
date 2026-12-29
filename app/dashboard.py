@@ -52,13 +52,15 @@ tab_cls, tab_surv, tab_bio, tab_stress, tab_arch = st.tabs(
 with tab_cls:
     st.subheader("IDH Mutation Status Leaderboard")
     st.dataframe(cls_lb, use_container_width=True)
+    cls_plot = cls_lb.copy()
+    cls_plot["bubble_size"] = cls_plot["driver_recall"].fillna(0.05).clip(lower=0.05)
     fig = px.scatter(
-        cls_lb,
+        cls_plot,
         x="oof_roc_auc",
         y="ext_roc_auc",
         color="family",
         hover_name="model",
-        size="driver_recall",
+        size="bubble_size",
         title="OOF vs External Validation ROC-AUC (Bubble size = WHO Driver Recall)",
     )
     st.plotly_chart(fig, use_container_width=True)

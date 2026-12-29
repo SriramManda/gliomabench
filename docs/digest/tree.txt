@@ -1,5 +1,5 @@
 Directory structure:
-└── srirammanda-gliomabench/
+└── gliomabench/
     ├── README.md
     ├── Dockerfile
     ├── LICENSE
@@ -10,9 +10,6 @@ Directory structure:
     ├── configs/
     │   ├── default.yaml
     │   └── real_tcga.yaml
-    ├── data/
-    │   └── processed/
-    │       └── .gitkeep
     ├── docs/
     │   └── architecture.md
     ├── reports/
@@ -67,6 +64,7 @@ Directory structure:
     │           ├── plots.py
     │           └── report.py
     ├── tests/
+    │   ├── test_audit_fixes.py
     │   ├── test_docs.py
     │   ├── test_models.py
     │   ├── test_no_leakage.py

@@ -25,3 +25,6 @@ mlruns/
 # Regenerable full digest (keep curated summary/tree in docs/digest)
 digest.txt
 docs/digest/full_digest.txt
+
+# Local audit PDF (kept local, not committed)
+audit_report.pdf

@@ -59,13 +59,20 @@ def fetch(config_path: str) -> None:
         save_dir=cfg.data.processed_dir,
     )
     click.echo(f"Saved {disc.n_samples} aligned patients.")
-    click.echo(f"Downloading external study '{cfg.data.external_study}'...")
-    ext = fetch_cbioportal_glioma(
-        study_id=cfg.data.external_study,
-        base_url=cfg.data.cbioportal_base,
-        save_dir=cfg.data.processed_dir,
-    )
-    click.echo(f"Saved {ext.n_samples} aligned patients.")
+    if cfg.data.external_study:
+        click.echo(f"Downloading external study '{cfg.data.external_study}'...")
+        ext = fetch_cbioportal_glioma(
+            study_id=cfg.data.external_study,
+            base_url=cfg.data.cbioportal_base,
+            save_dir=cfg.data.processed_dir,
+            exclude_patient_ids=set(disc.sample_ids),
+        )
+        click.echo(f"Saved {ext.n_samples} non-overlapping external patients.")
+    else:
+        click.echo(
+            "No external_study configured; `gliomabench run` will create a clean disjoint "
+            "75/25 stratified holdout split."
+        )
 
 
 if __name__ == "__main__":

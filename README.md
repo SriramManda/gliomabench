@@ -26,51 +26,62 @@ Instead of reporting a single black-box score, `gliomabench` benchmarks **clinic
 
 ## Verified Benchmark Results
 
-> **Default benchmark cohort (`configs/default.yaml`):** biologically grounded `tcga_glioma` discovery (`n=520`, 4 matched omics: `rna`, `methylation`, `cnv`, `mutation` + clinical covariates) evaluated with 5-fold stratified CV (`subtype × event`) and zero-retuning external validation on platform-shifted `cgga_validation` (`n=280`). Switch to `configs/real_tcga.yaml` to fetch real public `TCGA-LGG/GBM` multi-omics directly via the cBioPortal REST API.
+> **Transparency Note — Synthetic Benchmark Demo:** The tables below are produced from the biologically grounded synthetic glioma simulator (`tcga_glioma` → platform-shifted `cgga_validation`) with injected batch shifts, missingness, and right-censored survival so the entire benchmark is reproducible offline and in CI. **Do not cite these synthetic numbers as real clinical cohort accuracy.** Run `gliomabench fetch --config configs/real_tcga.yaml && gliomabench run --config configs/real_tcga.yaml` to benchmark live public `TCGA-LGG/GBM` data (cBioPortal REST API).
 
 ### 1. IDH Mutation Status Classification
 
-| Model | Tier | OOF ROC-AUC (95% Bootstrap CI) | OOF Brier | External AUC | Kuncheva Stability | WHO Driver Recall |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `block_weighted_enet` | 4 | **0.9949** (0.9909–0.9982) | 0.0330 | **0.9956** | 0.7821 | 0.7333 |
-| `multiblock_splsda` | 3 | 0.9939 (0.9887–0.9980) | **0.0264** | 0.9949 | 0.4552 | 0.6333 |
-| `early_enet` | 2 | 0.9925 (0.9875–0.9966) | 0.0340 | 0.9946 | 0.7192 | 0.7667 |
-| `joint_factor` | 3 | 0.9888 (0.9799–0.9949) | 0.0468 | 0.9916 | 0.7653 | 0.7000 |
-| `late_stack` | 2 | 0.9885 (0.9823–0.9941) | 0.0424 | 0.9860 | 0.6899 | **0.8000** |
-| `early_histgb` | 2 | 0.9728 (0.9610–0.9831) | 0.0650 | 0.9841 | **0.8030** | 0.6667 |
-| `single_rna` | 1 | 0.9279 (0.9086–0.9492) | 0.1068 | 0.9232 | 0.4720 | 0.6000 |
-| `single_cnv` | 1 | 0.8938 (0.8683–0.9199) | 0.1284 | 0.9032 | 0.4971 | 0.4333 |
-| `clinical_logit` | 0 | 0.8591 (0.8253–0.8921) | 0.1427 | 0.8364 | — | — |
-| `single_mutation` | 1 | 0.8549 (0.8239–0.8869) | 0.1515 | 0.8773 | 0.5390 | 0.5333 |
-| `single_methylation` | 1 | 0.7751 (0.7303–0.8160) | 0.2045 | 0.7858 | 0.2918 | 0.4333 |
+| Model | Tier | OOF ROC-AUC (95% CI) | OOF Brier | Cal Slope | External AUC | Kuncheva | Driver Recall |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `block_weighted_enet` | 4 | **0.9934** (0.9875–0.9979) | 0.0292 | 1.4462 | 0.9932 | **0.7821** | 0.7000 |
+| `combined_enet` | 4 | **0.9934** (0.9882–0.9975) | **0.0276** | 1.2593 | 0.9936 | 0.7444 | **0.8000** |
+| `multiblock_splsda` | 3 | 0.9933 (0.9885–0.9975) | 0.0299 | 0.8496 | **0.9946** | 0.4594 | 0.6333 |
+| `early_enet` | 2 | 0.9910 (0.9842–0.9957) | 0.0329 | **0.9448** | 0.9942 | 0.6815 | 0.7333 |
+| `late_stack` | 2 | 0.9898 (0.9842–0.9950) | 0.0486 | 2.3268 | 0.9858 | 0.6815 | 0.7667 |
+| `joint_factor` | 3 | 0.9889 (0.9805–0.9957) | 0.0364 | 1.3594 | 0.9908 | **0.7821** | 0.7333 |
+| `early_histgb` | 2 | 0.9728 (0.9613–0.9830) | 0.0650 | 1.2588 | 0.9841 | 0.7737 | 0.7667 |
+| `single_rna` | 1 | 0.9309 (0.9109–0.9497) | 0.1022 | 0.9390 | 0.9276 | 0.4678 | 0.6000 |
+| `single_cnv` | 1 | 0.9082 (0.8798–0.9333) | 0.1223 | 1.6154 | 0.9349 | 0.5181 | 0.3667 |
+| `single_mutation` | 1 | 0.8793 (0.8491–0.9077) | 0.1397 | 1.4445 | 0.8967 | 0.5810 | 0.5667 |
+| `clinical_logit` | 0 | 0.8589 (0.8256–0.8944) | 0.1428 | 0.9677 | 0.8365 | — | — |
+| `single_methylation` | 1 | 0.8324 (0.7975–0.8632) | 0.1582 | 1.0194 | 0.8540 | 0.4552 | 0.5333 |
 
-Paired **DeLong tests (BH-FDR adjusted)** show multi-omics (`early_enet` / `block_weighted_enet` / `multiblock_splsda`) significantly outperforms **every** single-omic and clinical baseline (`ΔAUC = +0.0646 to +0.2174`, `FDR q < 0.0001`).
+Paired **DeLong tests (BH-FDR adjusted)** show multi-omics (`combined_enet` / `block_weighted_enet` / `multiblock_splsda`) significantly outperforms **both** standard-of-care `clinical_logit` (`ΔAUC = +0.1345`, `FDR q < 0.0001`) **and** best single omic `single_rna` (`ΔAUC = +0.0624`, `FDR q < 0.0001`).
 
 ### 2. Overall Survival Prediction (Right-Censored OS)
 
-| Model | Tier | OOF C-index (95% Bootstrap CI) | OOF IBS | External C-index | ΔC vs Clinical (FDR q) | Kuncheva Stability |
+| Model | Tier | OOF C-index (95% CI) | OOF IBS | External C-index | ΔC vs Clinical (FDR q) | Kuncheva |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `late_cox_stack` | 2 | **0.7355** (0.7102–0.7616) | **0.1746** | **0.7038** | **+0.0592** (`<0.0001`) | 0.5223 |
-| `single_rna` | 1 | 0.7253 (0.6988–0.7570) | 0.1806 | 0.6953 | +0.0490 (`<0.0001`) | 0.5307 |
-| `joint_factor_cox` | 3 | 0.7185 (0.6902–0.7478) | 0.1855 | 0.7028 | +0.0423 (`0.0128`) | **0.7821** |
-| `early_cox` | 2 | 0.7118 (0.6809–0.7428) | 0.1853 | 0.6814 | +0.0355 (`0.0549`) | 0.5516 |
-| `block_weighted_cox` | 4 | 0.7117 (0.6805–0.7443) | 0.1843 | 0.6773 | +0.0354 (`0.0560`) | 0.5474 |
-| `clinical_cox` | 0 | 0.6762 (0.6440–0.7076) | 0.2025 | 0.6591 | baseline | — |
-| `single_mutation` | 1 | 0.6261 (0.5853–0.6667) | 0.2192 | 0.6009 | −0.0502 (`0.0427`) | 0.5307 |
-| `single_methylation` | 1 | 0.5976 (0.5624–0.6370) | 0.2366 | 0.5819 | −0.0786 (`<0.0001`) | 0.3756 |
-| `single_cnv` | 1 | 0.5857 (0.5485–0.6199) | 0.2270 | 0.5973 | −0.0905 (`<0.0001`) | 0.4678 |
+| `combined_cox` | 4 | **0.7432** (0.7106–0.7697) | **0.1698** | **0.7095** | **+0.0669** (`<0.0001`) | 0.5013 |
+| `late_cox_stack` | 2 | 0.7355 (0.7040–0.7616) | 0.1746 | 0.7038 | +0.0592 (`<0.0001`) | 0.5223 |
+| `single_rna` | 1 | 0.7253 (0.6973–0.7566) | 0.1806 | 0.6953 | +0.0490 (`0.0120`) | 0.5307 |
+| `joint_factor_cox` | 3 | 0.7185 (0.6815–0.7500) | 0.1855 | 0.7028 | +0.0423 (`0.0120`) | **0.7821** |
+| `early_cox` | 2 | 0.7118 (0.6775–0.7433) | 0.1853 | 0.6814 | +0.0355 (`0.0450`) | 0.5516 |
+| `block_weighted_cox` | 4 | 0.7117 (0.6760–0.7436) | 0.1843 | 0.6773 | +0.0354 (`0.0480`) | 0.5474 |
+| `clinical_cox` | 0 | 0.6762 (0.6435–0.7088) | 0.2025 | 0.6591 | baseline | — |
+| `single_mutation` | 1 | 0.6261 (0.5868–0.6653) | 0.2192 | 0.6009 | −0.0502 (`0.0450`) | 0.5307 |
+| `single_methylation` | 1 | 0.5976 (0.5650–0.6378) | 0.2366 | 0.5819 | −0.0786 (`<0.0001`) | 0.3756 |
+| `single_cnv` | 1 | 0.5857 (0.5507–0.6216) | 0.2270 | 0.5973 | −0.0905 (`<0.0001`) | 0.4678 |
 
-### 3. Biological Recovery (Consensus Biomarkers & Pathways)
+### 3. Batch-Effect Removal & Biological Preservation
 
-Top consensus multi-omics biomarkers recover core **WHO 2021 glioma drivers** across modalities:
-`mutation__ATRX`, `mutation__IDH1`, `methylation__MGMT`, `cnv__CDKN2A`, `cnv__PTEN`, `rna__PDGFRA`, `mutation__EGFR`, `rna__EGFR`, `rna__MET`, `rna__CHI3L1`, `cnv__EGFR`, `rna__MDM2`.
+| Modality | Batch R² (Before → After EB) | Subtype R² (Before → After EB) |
+| --- | :---: | :---: |
+| `rna` | `0.2150` → `0.0000` | `0.1868` → `0.1821` |
+| `methylation` | `0.2059` → `0.0000` | `0.1113` → `0.1111` |
+| `cnv` | `0.1201` → `0.0000` | `0.0999` → `0.1056` |
+| `mutation` | `0.0026` → `0.0026` | `0.1827` → `0.1827` |
+
+### 4. Biological Recovery (Consensus Biomarkers & Pathways)
+
+**15/15** top consensus IDH biomarkers are canonical **WHO 2021 glioma drivers**:
+`cnv__CDKN2A`, `cnv__PTEN`, `methylation__MGMT`, `mutation__ATRX`, `mutation__IDH1`, `rna__PDGFRA`, `mutation__EGFR`, `cnv__EGFR`, `rna__MET`, `cnv__CDK4`, `rna__EGFR`, `rna__MDM2`, `rna__FUBP1`, `rna__CHI3L1`, `mutation__CIC`.
 
 Enriched glioma pathways (hypergeometric test, BH-FDR adjusted):
-- `IDH_Oncometabolite_CIMP`: 6/8 genes (`FDR q < 0.0001`)
-- `Mesenchymal_Angiogenesis_Hypoxia`: 4/8 genes (`FDR q = 0.0005`)
-- `RTK_RAS_PI3K_Signaling`: 4/9 genes (`FDR q = 0.0005`)
-- `Oligodendroglioma_1p19q`: 3/8 genes (`FDR q = 0.0039`)
-- `p53_Cell_Cycle_RB`: 3/8 genes (`FDR q = 0.0039`)
+- `IDH_Oncometabolite_CIMP`: 4/8 genes (`FDR q = 0.0002`)
+- `p53_Cell_Cycle_RB`: 4/8 genes (`FDR q = 0.0002`)
+- `Mesenchymal_Angiogenesis_Hypoxia`: 4/8 genes (`FDR q = 0.0002`)
+- `RTK_RAS_PI3K_Signaling`: 4/9 genes (`FDR q = 0.0003`)
+- `Oligodendroglioma_1p19q`: 3/8 genes (`FDR q = 0.0034`)
 
 ---
 

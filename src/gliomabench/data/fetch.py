@@ -85,6 +85,7 @@ def fetch_cbioportal_glioma(
     base_url: str = "https://www.cbioportal.org/api",
     genes: list[str] | None = None,
     save_dir: str | Path | None = None,
+    exclude_patient_ids: set[str] | None = None,
 ) -> GliomaCohort:
     """Download harmonized multi-omics glioma cohort from cBioPortal REST API."""
     target_genes = genes or GLIOMA_DRIVERS
@@ -129,7 +130,7 @@ def fetch_cbioportal_glioma(
 
     modalities: dict[str, pd.DataFrame] = {}
     rna_pid = _pick(("rna_seq", "mrna")) or _pick(("mrna",))
-    meth_pid = _pick(("methylation",))
+    meth_pid = _pick(("methylation", "hm450")) or _pick(("methylation",))
     cnv_pid = _pick(("gistic",)) or _pick(("cna",))
     mut_pid = _pick(("mutation",))
 
@@ -150,7 +151,9 @@ def fetch_cbioportal_glioma(
             base_url, mut_pid, sample_list_id, entrez_ids, gene_map, binary_mutation=True
         )
 
-    # Derive IDH1 mutation endpoint from mutation profile when clinical column is absent.
+    # Derive IDH1 mutation endpoint from mutation profile when clinical column is absent,
+    # and DROP IDH1/IDH2 from the mutation predictor matrix to prevent circular target leakage!
+    derived_from_mutation = False
     if "IDH_STATUS" in clinical_raw.columns:
         clin["idh_status"] = (
             clinical_raw["IDH_STATUS"]
@@ -160,13 +163,20 @@ def fetch_cbioportal_glioma(
         )
     elif "mutation" in modalities and "IDH1" in modalities["mutation"].columns:
         clin["idh_status"] = modalities["mutation"]["IDH1"].reindex(clin.index).fillna(0).astype(int)
+        drop_cols = [c for c in ("IDH1", "IDH2") if c in modalities["mutation"].columns]
+        modalities["mutation"] = modalities["mutation"].drop(columns=drop_cols)
+        derived_from_mutation = True
     else:
         raise ValueError(f"Could not determine IDH status for study '{study_id}'.")
 
     clin["subtype"] = np.where(clin["idh_status"] == 1, "IDH_mut", "IDH_wt")
     clin["batch"] = clinical_raw.get("TSS_CODE", pd.Series("TCGA", index=clin.index)).fillna("TCGA")
 
+    if exclude_patient_ids:
+        clin = clin[~clin.index.isin(exclude_patient_ids)]
+
     cohort = harmonize_cohort(name=study_id, clinical=clin, modalities=modalities)
+    cohort.metadata["derived_idh_from_mutation"] = derived_from_mutation
     if save_dir is not None:
         cohort.save(save_dir)
     return cohort
